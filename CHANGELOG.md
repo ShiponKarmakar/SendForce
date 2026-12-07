@@ -11,7 +11,13 @@ Every release, in full detail.
 > [!NOTE]
 > WordPress.org shows a shorter version of this history, because its readme changelog is capped at 5,000 words. Nothing is cut here. The **What's New** tab inside SendForce reads this same file, so you can browse it without leaving WordPress.
 
-**Jump to:** [1.2.3](#123) · [1.2.2](#122) · [1.2.1](#121) · [1.2.0](#120) · [1.1.3](#113) · [1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.x releases](#earlier-releases-10x)
+**Jump to:** [1.2.4](#124) · [1.2.3](#123) · [1.2.2](#122) · [1.2.1](#121) · [1.2.0](#120) · [1.1.3](#113) · [1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.x releases](#earlier-releases-10x)
+
+## 1.2.4
+
+<sub>Not released yet</sub>
+
+* **Changed — Plugin Check no longer warns about SendForce's code.** It reported 30 warnings, all in code that was already safe. The six Smart Routing actions did check their security token, but in a shared helper that Plugin Check can't follow, so it reported every form field they read. Each action now checks the token itself, first, and the helper only checks the user's permission. Nothing changes in how routing works. The remaining warnings now carry a note saying why the code is safe. Routing conditions and rule order are each cleaned one by one, the rules query uses only the site's table name, and the Gmail / Microsoft 365 sign-in return is protected by its one-time state value, as OAuth requires. Checked with the same rules Plugin Check uses: 30 warnings before, none after.
 
 ## 1.2.3
 

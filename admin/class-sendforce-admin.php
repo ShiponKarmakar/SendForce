@@ -2342,10 +2342,11 @@ class SendForce_Admin {
 	/* ---------------------------------------------------------------- */
 
 	/**
-	 * Common guard for all routing AJAX endpoints.
+	 * Capability check shared by the routing AJAX endpoints. Each endpoint
+	 * calls check_ajax_referer() itself, first, so the nonce check sits in
+	 * the same function as the $_POST reads (where code scanners look).
 	 */
 	private function routing_ajax_guard() {
-		check_ajax_referer( 'sendforce_nonce', 'nonce' );
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error( __( 'Unauthorized.', 'sendforce-mail-relay' ) );
 		}
@@ -2355,6 +2356,7 @@ class SendForce_Admin {
 	 * AJAX: fetch a single route for editing.
 	 */
 	public function ajax_get_route() {
+		check_ajax_referer( 'sendforce_nonce', 'nonce' );
 		$this->routing_ajax_guard();
 		global $wpdb;
 		$id   = isset( $_POST['id'] ) ? absint( $_POST['id'] ) : 0;
@@ -2370,6 +2372,7 @@ class SendForce_Admin {
 	 * AJAX: create or update a routing rule.
 	 */
 	public function ajax_save_route() {
+		check_ajax_referer( 'sendforce_nonce', 'nonce' );
 		$this->routing_ajax_guard();
 		global $wpdb;
 		$id           = isset( $_POST['id'] ) ? absint( $_POST['id'] ) : 0;
@@ -2381,7 +2384,7 @@ class SendForce_Admin {
 		$action_type = in_array( $action_type, array( 'connection', 'roundrobin' ), true ) ? $action_type : 'connection';
 
 		// Sanitize conditions array.
-		$raw_conds  = isset( $_POST['conditions'] ) ? wp_unslash( $_POST['conditions'] ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash
+		$raw_conds  = isset( $_POST['conditions'] ) ? wp_unslash( $_POST['conditions'] ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- an array of conditions; each field is sanitized and allow-listed in the loop below.
 		$conditions = array();
 		if ( is_array( $raw_conds ) ) {
 			$allowed_types = array( 'to_domain', 'to_pattern', 'from_email', 'from_domain', 'source_plugin', 'subject_contains', 'time_between', 'weekday' );
@@ -2445,6 +2448,7 @@ class SendForce_Admin {
 	 * AJAX: delete a routing rule.
 	 */
 	public function ajax_delete_route() {
+		check_ajax_referer( 'sendforce_nonce', 'nonce' );
 		$this->routing_ajax_guard();
 		global $wpdb;
 		$id = isset( $_POST['id'] ) ? absint( $_POST['id'] ) : 0;
@@ -2458,9 +2462,10 @@ class SendForce_Admin {
 	 * AJAX: persist a new ordering of routes.
 	 */
 	public function ajax_reorder_routes() {
+		check_ajax_referer( 'sendforce_nonce', 'nonce' );
 		$this->routing_ajax_guard();
 		global $wpdb;
-		$order = isset( $_POST['order'] ) ? wp_unslash( $_POST['order'] ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash
+		$order = isset( $_POST['order'] ) ? wp_unslash( $_POST['order'] ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- a list of IDs; each is cast with absint() in the loop below.
 		if ( ! is_array( $order ) ) {
 			wp_send_json_error();
 		}
@@ -2479,6 +2484,7 @@ class SendForce_Admin {
 	 * AJAX: flip the master Enable Smart Routing switch.
 	 */
 	public function ajax_toggle_routing() {
+		check_ajax_referer( 'sendforce_nonce', 'nonce' );
 		$this->routing_ajax_guard();
 		$enabled = ! empty( $_POST['enabled'] ) ? 1 : 0;
 		update_option( 'sendforce_routing_enabled', $enabled );
@@ -2577,6 +2583,7 @@ class SendForce_Admin {
 	 * AJAX: dry-run the routing engine against a sample email.
 	 */
 	public function ajax_test_route() {
+		check_ajax_referer( 'sendforce_nonce', 'nonce' );
 		$this->routing_ajax_guard();
 		$to      = isset( $_POST['to'] )      ? sanitize_email( wp_unslash( $_POST['to'] ) )      : '';
 		$subject = isset( $_POST['subject'] ) ? sanitize_text_field( wp_unslash( $_POST['subject'] ) ) : '';

@@ -455,11 +455,8 @@ class SendForce_Router {
 	public static function get_active_rules() {
 		global $wpdb;
 		$table = $wpdb->prefix . 'sendforce_routes';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table from $wpdb->prefix + literal; no user input.
-		$rows = $wpdb->get_results(
-			"SELECT * FROM {$table} WHERE enabled = 1 ORDER BY priority ASC, id ASC",
-			ARRAY_A
-		);
+		// Table name is $wpdb->prefix plus a literal; there is no user input.
+		$rows = $wpdb->get_results( "SELECT * FROM {$table} WHERE enabled = 1 ORDER BY priority ASC, id ASC", ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 		return is_array( $rows ) ? $rows : array();
 	}
 

@@ -171,8 +171,10 @@ class SendForce_OAuth {
 		}
 
 		// User cancelled or provider returned an error.
+		// No nonce on a provider redirect: the one-time state checked above,
+		// bound to this user, is the CSRF protection (as OAuth specifies).
 		if ( isset( $_GET['error'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			$err = sanitize_text_field( wp_unslash( $_GET['error'] ) );
+			$err = sanitize_text_field( wp_unslash( $_GET['error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 			$this->redirect_with_notice( 'error', sprintf(
 				/* translators: %s: provider error message */
 				__( 'OAuth was cancelled or rejected: %s', 'sendforce-mail-relay' ),
