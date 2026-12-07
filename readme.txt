@@ -23,7 +23,7 @@ https://playground.wordpress.net/?blueprint-url=https://wordpress.org/plugins/wp
 
 = Video overview =
 
-https://youtu.be/dUv4HolX5dk
+https://youtu.be/v2aGLxYjhV8
 
 = Why SendForce Mail Relay =
 

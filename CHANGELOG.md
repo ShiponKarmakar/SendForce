@@ -15,7 +15,7 @@ Every release, in full detail.
 
 ## 1.2.3
 
-<sub>Not released yet</sub>
+<sub>Released 26 November 2026</sub>
 
 * **New — import from Post SMTP, SMTP Mailer and WP SMTP.** SendForce could already import from WP Mail SMTP, FluentSMTP and Easy WP SMTP; these are the other plugins people most often switch from. While one is active, **Import settings** (in the conflict notice, on the Settings tab, or `wp sendforce import`) previews what will come across, then adds it. As with the other sources, each plugin's settings are read through its own code, so encoded passwords and keys decode correctly, nothing already in SendForce is replaced, and importing twice adds nothing.
   * **Post SMTP:** the active transport (SMTP, PHP mail, Gmail API, or the SendGrid, Brevo, Mailgun, Mailjet, Postmark, Resend, SparkPost, Elastic Email, SMTP2GO, Mandrill, MailerSend and SMTP.com APIs) and its fallback SMTP server, which becomes SendForce's fallback. Its Gmail sign-in over SMTP becomes a Gmail API connection that needs Connect clicked once. Keys kept in `wp-config.php` (`POST_SMTP_API_KEY` and friends) are not copied, and a SendGrid EU account is flagged because SendForce does not support that region yet. Transports with no SendForce equivalent (Zoho Mail, Cloudflare, Mailtrap, SendPulse, Emailit, Maileroo, Sweego, Microsoft 365 from Post SMTP Pro) are listed and left out.
