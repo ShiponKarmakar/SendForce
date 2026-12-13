@@ -4,7 +4,7 @@ Donate link: https://profiles.wordpress.org/shiponkarmakar/
 Tags: email, email log, gmail, outlook, smtp
 Requires at least: 5.9
 Tested up to: 7.1
-Stable tag: 1.2.3
+Stable tag: 1.2.4
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -447,6 +447,9 @@ For the **complete** release history with full detail on every change, see the [
 * The first release line: SMTP and email-API sending for 24+ providers, Microsoft 365 and Gmail API, automatic fallback connection, Email Log, Email Queue with retries, failure alerts, WP-CLI commands, developer hooks and encrypted credential storage. Every 1.0.x change is listed in the [full changelog on GitHub](https://github.com/ShiponKarmakar/SendForce/blob/main/CHANGELOG.md).
 
 == Upgrade Notice ==
+
+= 1.2.4 =
+Adds Resend and Forward to the Email Log, so you can send a logged email again or pass a copy to someone else. Also fixes garbled addresses in the email details window.
 
 = 1.2.3 =
 Adds import from Post SMTP, SMTP Mailer and WP SMTP. Fixes Brevo rejecting emails whose Reply-To includes a name, and a new connection sometimes being saved twice.
