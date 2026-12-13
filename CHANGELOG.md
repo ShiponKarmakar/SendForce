@@ -15,7 +15,7 @@ Every release, in full detail.
 
 ## 1.2.4
 
-<sub>Not released yet</sub>
+<sub>Released 13 December 2026</sub>
 
 * **New — resend or forward an email from the Email Log.** When an email failed, or someone says they never got it, you can now send it again without asking the plugin that sent it to repeat itself.
   * **Resend** goes to the original recipients, with the same subject, body, Cc, Bcc, From and Reply-To. It's on each log row, in the email's details window, and in the bulk bar as **Resend Selected** (up to 25 at a time, so the request can't time out half way).
