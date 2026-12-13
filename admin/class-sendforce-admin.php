@@ -956,6 +956,7 @@ class SendForce_Admin {
 					/* translators: %d: maximum number of emails */
 					'resend_too_many'    => __( 'Select up to %d emails at a time.', 'sendforce-mail-relay' ),
 					'refresh_log'        => __( 'Refresh the log to see the new entries.', 'sendforce-mail-relay' ),
+					'resend_unknown'     => __( 'The request did not finish, so some emails may already have been sent. Refresh the log and check before trying again, or they could be sent twice.', 'sendforce-mail-relay' ),
 					/* translators: %d: log entry ID */
 					'resend_of'          => __( 'Resend of log entry #%d', 'sendforce-mail-relay' ),
 					/* translators: %d: log entry ID */
@@ -1899,10 +1900,30 @@ class SendForce_Admin {
 			'no_body'     => 0,
 			'missing'     => 0,
 			'attachments' => 0,
+			'not_tried'   => 0,
 			'errors'      => array(),
 		);
 
-		foreach ( $log_ids as $log_id ) {
+		// Stop before the request can time out. A request that dies half way
+		// shows "Request failed" with some emails already sent, and trying
+		// again would send those a second time. Stopping early instead
+		// reports exactly which ones went.
+		$max_time = (int) ini_get( 'max_execution_time' );
+		$budget   = $max_time > 0 ? min( 20, max( 5, $max_time * 0.6 ) ) : 20;
+		/**
+		 * Seconds one Resend request may spend sending before it stops and
+		 * reports the rest as not sent yet.
+		 *
+		 * @param float $budget Seconds.
+		 */
+		$budget  = (float) apply_filters( 'sendforce_resend_time_budget', $budget );
+		$started = microtime( true );
+
+		foreach ( $log_ids as $index => $log_id ) {
+			if ( $index > 0 && ( microtime( true ) - $started ) > $budget ) {
+				$result['not_tried'] = count( $log_ids ) - $index;
+				break;
+			}
 			$log = SendForce_Logger::get_log( $log_id );
 			if ( ! $log ) {
 				++$result['missing'];
@@ -2081,6 +2102,10 @@ class SendForce_Admin {
 		if ( $r['missing'] ) {
 			/* translators: %d: number of emails */
 			$parts[] = sprintf( _n( '%d skipped: the log entry no longer exists.', '%d skipped: the log entries no longer exist.', $r['missing'], 'sendforce-mail-relay' ), $r['missing'] );
+		}
+		if ( ! empty( $r['not_tried'] ) ) {
+			/* translators: %d: number of emails */
+			$parts[] = sprintf( _n( '%d was not sent yet, because sending was taking too long. Refresh the log, then resend it.', '%d were not sent yet, because sending was taking too long. Refresh the log, then resend those.', $r['not_tried'], 'sendforce-mail-relay' ), $r['not_tried'] );
 		}
 		if ( $r['attachments'] && $r['sent'] ) {
 			$parts[] = __( 'Attachments are not stored in the log, so they were not included.', 'sendforce-mail-relay' );

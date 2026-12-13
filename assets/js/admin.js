@@ -1249,7 +1249,11 @@
 					$( '#sendforce-log-forward-toggle' ).attr( 'aria-expanded', 'false' );
 				}
 			} ).fail( function() {
-				$notice.addClass( 'error' ).text( sfT( 'request_failed', 'Request failed. Please try again.' ) ).show();
+				// The server may have sent some before the request died.
+				$notice.addClass( 'error' ).text( sfT( 'resend_unknown', 'The request did not finish, so some emails may already have been sent. Refresh the log and check before trying again, or they could be sent twice.' ) ).show();
+				if ( $notice[0] && $notice[0].getBoundingClientRect().top < 40 ) {
+					$notice[0].scrollIntoView( { behavior: 'smooth', block: 'center' } );
+				}
 			} ).always( function() {
 				$btn.prop( 'disabled', false ).html( orig );
 			} );
