@@ -311,7 +311,7 @@
 
 		// =========================================================
 		// GENERIC CONFIRM MODAL
-		// sfShowConfirmModal( opts ) — opts: { title, message, confirmText, showIcon, onConfirm }
+		// sfShowConfirmModal( opts ) — opts: { title, message, confirmText, showIcon, danger, onConfirm }
 		// =========================================================
 
 		var pendingConfirmCallback = null;
@@ -322,8 +322,16 @@
 				message:     sfT( 'confirm_generic', 'Are you sure? This action cannot be undone.' ),
 				confirmText: sfT( 'delete', 'Delete' ),
 				showIcon:    true,
+				danger:      true,
 				onConfirm:   null
 			}, opts || {} );
+
+			// danger: false is for actions that aren't destructive (Resend):
+			// a primary button and no trash icons.
+			$( '#sendforce-confirm-delete' )
+				.toggleClass( 'sendforce-btn-danger', !! opts.danger )
+				.toggleClass( 'sendforce-btn-primary', ! opts.danger );
+			$( '#sendforce-confirm-modal .sendforce-confirm-icon' ).toggle( !! opts.danger );
 
 			$( '#sendforce-confirm-title' ).text( opts.title );
 			$( '.sendforce-confirm-message' ).text( opts.message );
@@ -1156,6 +1164,24 @@
 					// server on click.
 					$( '#sendforce-log-modal' ).data( 'sendforce-snapshot', data.snapshot || '' );
 
+					// Resend / Forward need the logged body.
+					$( '#sendforce-log-modal' ).data( 'sendforce-log-id', data.id );
+					$( '#sendforce-log-resend, #sendforce-log-forward-toggle' ).prop( 'disabled', ! data.has_body );
+					$( '#sendforce-log-nobody-note' ).toggle( ! data.has_body );
+					$( '#sendforce-log-forward-row' ).hide();
+					$( '#sendforce-log-forward-toggle' ).attr( 'aria-expanded', 'false' );
+					$( '#sendforce-log-forward-to' ).val( '' );
+					$( '#sendforce-log-modal-notice' ).hide().removeClass( 'success error' ).text( '' );
+
+					if ( data.copy_of ) {
+						$( '#sendforce-log-copyof' ).text( 'forward' === data.copy_kind
+							? sfT( 'forward_of', 'Forwarded copy of log entry #%d', data.copy_of )
+							: sfT( 'resend_of', 'Resend of log entry #%d', data.copy_of ) );
+						$( '#sendforce-log-copyof-row' ).show();
+					} else {
+						$( '#sendforce-log-copyof-row' ).hide();
+					}
+
 					$( '#sendforce-log-modal' ).fadeIn( 150 );
 				}
 			});
@@ -1184,6 +1210,117 @@
 				$ta.remove();
 			}
 		});
+
+		// =========================================================
+		// RESEND / FORWARD FROM LOG
+		// =========================================================
+		// One endpoint for all three entry points: the row button, the
+		// bulk bar and the details window. The server sends each email now
+		// (even with the Email Queue on) and answers with one sentence.
+		function sfResendLogs( ids, mode, to, $notice, $btn ) {
+			var orig = $btn.html();
+			$btn.prop( 'disabled', true ).html( '<span class="dashicons dashicons-update-alt sendforce-spin" aria-hidden="true"></span> ' + sfEsc( sfT( 'sending', 'Sending…' ) ) );
+			$notice.hide().removeClass( 'success error' );
+
+			$.post( sendForce.ajax_url, {
+				action:  'sendforce_resend_log',
+				nonce:   sendForce.nonce,
+				mode:    mode,
+				to:      to || '',
+				log_ids: ids
+			} ).done( function( response ) {
+				var data = ( response && response.data ) || {};
+				var msg  = ( 'string' === typeof data ) ? data : ( data.message || sfT( 'request_failed', 'Request failed. Please try again.' ) );
+				$notice.addClass( response && response.success ? 'success' : 'error' ).text( msg );
+				if ( response && response.success && $notice.is( '#sendforce-log-action-notice' ) ) {
+					$notice.append( ' ', $( '<a href="#">' ).text( sfT( 'refresh_log', 'Refresh the log to see the new entries.' ) ).on( 'click', function( e ) {
+						e.preventDefault();
+						window.location.reload();
+					} ) );
+				}
+				$notice.show();
+				// The log's notice sits above the table; bring it into view
+				// when the click came from a row further down.
+				if ( $notice[0] && $notice[0].getBoundingClientRect().top < 40 ) {
+					$notice[0].scrollIntoView( { behavior: 'smooth', block: 'center' } );
+				}
+				if ( response && response.success && 'forward' === mode ) {
+					$( '#sendforce-log-forward-row' ).hide();
+					$( '#sendforce-log-forward-toggle' ).attr( 'aria-expanded', 'false' );
+				}
+			} ).fail( function() {
+				$notice.addClass( 'error' ).text( sfT( 'request_failed', 'Request failed. Please try again.' ) ).show();
+			} ).always( function() {
+				$btn.prop( 'disabled', false ).html( orig );
+			} );
+		}
+
+		function sfConfirmResend( ids, $notice, $btn ) {
+			sfShowConfirmModal( {
+				title:       ids.length > 1 ? sfT( 'resend_title_many', 'Resend %d emails?', ids.length ) : sfT( 'resend_title_one', 'Resend this email?' ),
+				message:     sfT( 'resend_msg', 'Each email is sent again to its original recipients, including any Cc and Bcc, and gets a new log entry. Attachments are not stored, so they are not included.' ),
+				confirmText: sfT( 'resend', 'Resend' ),
+				showIcon:    false,
+				danger:      false,
+				onConfirm:   function() { sfResendLogs( ids, 'resend', '', $notice, $btn ); }
+			} );
+		}
+
+		// Row button.
+		$( document ).on( 'click', '.sendforce-resend-log', function() {
+			sfConfirmResend( [ $( this ).data( 'log-id' ) ], $( '#sendforce-log-action-notice' ), $( this ) );
+		} );
+
+		// Bulk bar.
+		$( document ).on( 'click', '#sendforce-bulk-resend-logs', function() {
+			var ids = $( '#sendforce-log-bulk-form input[name="log_ids[]"]:checked' ).map( function() {
+				return $( this ).val();
+			} ).get();
+			if ( ! ids.length ) {
+				return;
+			}
+			if ( ids.length > 25 ) {
+				$( '#sendforce-log-action-notice' ).removeClass( 'success' ).addClass( 'error' ).text( sfT( 'resend_too_many', 'Select up to %d emails at a time.', 25 ) ).show();
+				return;
+			}
+			sfConfirmResend( ids, $( '#sendforce-log-action-notice' ), $( this ) );
+		} );
+
+		// Details window: Resend.
+		$( document ).on( 'click', '#sendforce-log-resend', function() {
+			var id = $( '#sendforce-log-modal' ).data( 'sendforce-log-id' );
+			if ( id ) {
+				sfConfirmResend( [ id ], $( '#sendforce-log-modal-notice' ), $( this ) );
+			}
+		} );
+
+		// Details window: Forward.
+		$( document ).on( 'click', '#sendforce-log-forward-toggle', function() {
+			var $row = $( '#sendforce-log-forward-row' );
+			var open = ! $row.is( ':visible' );
+			$row.toggle( open );
+			$( this ).attr( 'aria-expanded', open ? 'true' : 'false' );
+			if ( open ) {
+				$( '#sendforce-log-forward-to' ).trigger( 'focus' );
+			}
+		} );
+		$( document ).on( 'click', '#sendforce-log-forward-cancel', function() {
+			$( '#sendforce-log-forward-row' ).hide();
+			$( '#sendforce-log-forward-toggle' ).attr( 'aria-expanded', 'false' );
+		} );
+		$( document ).on( 'submit', '#sendforce-log-forward-row', function( e ) {
+			e.preventDefault();
+			var id = $( '#sendforce-log-modal' ).data( 'sendforce-log-id' );
+			var to = $.trim( $( '#sendforce-log-forward-to' ).val() );
+			if ( ! id ) {
+				return;
+			}
+			if ( ! to ) {
+				$( '#sendforce-log-forward-to' ).trigger( 'focus' );
+				return;
+			}
+			sfResendLogs( [ id ], 'forward', to, $( '#sendforce-log-modal-notice' ), $( '#sendforce-log-forward-send' ) );
+		} );
 
 		// Check-all checkbox.
 		$( '#sendforce-check-all' ).on( 'change', function() {

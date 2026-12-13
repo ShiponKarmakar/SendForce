@@ -39,18 +39,6 @@ $sendforce_roadmap = array(
 
 	// ---- Quick wins ----
 	array(
-		'title'  => __( 'Resend email from log', 'sendforce-mail-relay' ),
-		'blurb'  => __( 'Re-send any logged email with one click — single send or bulk. A frequently requested feature.', 'sendforce-mail-relay' ),
-		'icon'   => 'dashicons-update-alt',
-		'status' => 'planned',
-	),
-	array(
-		'title'  => __( 'Forward emails from log', 'sendforce-mail-relay' ),
-		'blurb'  => __( 'Forward any logged email to an alternate address. Useful for archiving, support handoffs, or sending a copy to your phone.', 'sendforce-mail-relay' ),
-		'icon'   => 'dashicons-share-alt2',
-		'status' => 'planned',
-	),
-	array(
 		'title'  => __( 'Disable default WordPress notifications', 'sendforce-mail-relay' ),
 		'blurb'  => __( 'Granular toggles to silence specific WordPress notifications you don\'t want sent — admin email change confirmations, password resets, comment notifications, and more.', 'sendforce-mail-relay' ),
 		'icon'   => 'dashicons-no-alt',

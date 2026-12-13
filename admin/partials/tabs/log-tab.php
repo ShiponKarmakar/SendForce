@@ -286,6 +286,8 @@ $sendforce_export_base = wp_nonce_url(
 			<p><?php esc_html_e( 'No email logs found.', 'sendforce-mail-relay' ); ?></p>
 		</div>
 	<?php else : ?>
+		<div id="sendforce-log-action-notice" class="sendforce-notice-inline sendforce-log-action-notice" role="status" style="display:none;"></div>
+
 		<!-- Bulk delete form -->
 		<form method="post" id="sendforce-log-bulk-form">
 			<?php wp_nonce_field( 'sendforce_log_bulk', 'sendforce_log_nonce' ); ?>
@@ -350,6 +352,11 @@ $sendforce_export_base = wp_nonce_url(
 									<button type="button" class="sendforce-btn sendforce-btn-xs sendforce-btn-outline sendforce-view-log" data-log-id="<?php echo absint( $sendforce_item->id ); ?>" aria-label="<?php esc_attr_e( 'View email details', 'sendforce-mail-relay' ); ?>" title="<?php esc_attr_e( 'View details', 'sendforce-mail-relay' ); ?>">
 										<span class="dashicons dashicons-visibility" aria-hidden="true"></span>
 									</button>
+									<?php if ( '' !== trim( (string) $sendforce_item->message ) ) : ?>
+										<button type="button" class="sendforce-btn sendforce-btn-xs sendforce-btn-outline sendforce-resend-log" data-log-id="<?php echo absint( $sendforce_item->id ); ?>" aria-label="<?php esc_attr_e( 'Resend this email', 'sendforce-mail-relay' ); ?>" title="<?php esc_attr_e( 'Resend to the original recipients', 'sendforce-mail-relay' ); ?>">
+											<span class="dashicons dashicons-update-alt" aria-hidden="true"></span>
+										</button>
+									<?php endif; ?>
 								</td>
 							</tr>
 						<?php endforeach; ?>
@@ -359,6 +366,10 @@ $sendforce_export_base = wp_nonce_url(
 
 			<!-- Bulk actions bar -->
 			<div class="sendforce-bulk-bar">
+				<button type="button" id="sendforce-bulk-resend-logs" class="sendforce-btn sendforce-btn-sm sendforce-btn-outline">
+					<span class="dashicons dashicons-update-alt"></span>
+					<?php esc_html_e( 'Resend Selected', 'sendforce-mail-relay' ); ?>
+				</button>
 				<button type="button" id="sendforce-bulk-delete-logs" class="sendforce-btn sendforce-btn-sm sendforce-btn-danger">
 					<span class="dashicons dashicons-trash"></span>
 					<?php esc_html_e( 'Delete Selected', 'sendforce-mail-relay' ); ?>

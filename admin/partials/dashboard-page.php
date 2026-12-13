@@ -190,6 +190,14 @@ default:
 		<div class="sendforce-modal-header">
 			<h3><?php esc_html_e( 'Email Details', 'sendforce-mail-relay' ); ?></h3>
 			<div class="sendforce-modal-header-actions">
+				<button type="button" id="sendforce-log-resend" class="sendforce-btn sendforce-btn-outline sendforce-btn-xs" title="<?php esc_attr_e( 'Send this email again to its original recipients.', 'sendforce-mail-relay' ); ?>">
+					<span class="dashicons dashicons-update-alt" aria-hidden="true"></span>
+					<?php esc_html_e( 'Resend', 'sendforce-mail-relay' ); ?>
+				</button>
+				<button type="button" id="sendforce-log-forward-toggle" class="sendforce-btn sendforce-btn-outline sendforce-btn-xs" title="<?php esc_attr_e( 'Send a copy of this email to another address.', 'sendforce-mail-relay' ); ?>" aria-expanded="false" aria-controls="sendforce-log-forward-row">
+					<span class="dashicons dashicons-share-alt2" aria-hidden="true"></span>
+					<?php esc_html_e( 'Forward', 'sendforce-mail-relay' ); ?>
+				</button>
 				<button type="button" id="sendforce-log-copy-snapshot" class="sendforce-btn sendforce-btn-outline sendforce-btn-xs" title="<?php esc_attr_e( 'Copy a redacted diagnostic snapshot of this log entry — useful when filing a support ticket. Includes status, error, headers and the raw API response with secrets stripped.', 'sendforce-mail-relay' ); ?>">
 					<span class="dashicons dashicons-clipboard"></span>
 					<?php esc_html_e( 'Copy diagnostic snapshot', 'sendforce-mail-relay' ); ?>
@@ -198,7 +206,22 @@ default:
 			</div>
 		</div>
 		<div class="sendforce-modal-body">
+			<div id="sendforce-log-modal-notice" class="sendforce-notice-inline" role="status" style="display:none;"></div>
+			<div id="sendforce-log-nobody-note" class="sendforce-log-nobody-note" style="display:none;">
+				<?php esc_html_e( 'This email can\'t be resent or forwarded because its message body wasn\'t logged. Turn on Settings → Email Log → Log Email Body to keep it for future emails.', 'sendforce-mail-relay' ); ?>
+			</div>
+			<form id="sendforce-log-forward-row" class="sendforce-log-forward-row" style="display:none;">
+				<label for="sendforce-log-forward-to"><?php esc_html_e( 'Forward to', 'sendforce-mail-relay' ); ?></label>
+				<input type="text" id="sendforce-log-forward-to" class="sendforce-input" placeholder="<?php esc_attr_e( 'name@example.com, another@example.com', 'sendforce-mail-relay' ); ?>" autocomplete="email" />
+				<button type="submit" id="sendforce-log-forward-send" class="sendforce-btn sendforce-btn-primary sendforce-btn-sm"><?php esc_html_e( 'Send', 'sendforce-mail-relay' ); ?></button>
+				<button type="button" id="sendforce-log-forward-cancel" class="sendforce-btn sendforce-btn-ghost sendforce-btn-sm"><?php esc_html_e( 'Cancel', 'sendforce-mail-relay' ); ?></button>
+				<p class="sendforce-log-forward-help"><?php esc_html_e( 'Only these addresses get the copy; the original recipients and Cc/Bcc don\'t. Attachments are not stored, so they aren\'t included.', 'sendforce-mail-relay' ); ?></p>
+			</form>
 			<div class="sendforce-detail-grid">
+				<div class="sendforce-detail-row" id="sendforce-log-copyof-row" style="display:none;">
+					<span class="sendforce-detail-label"><?php esc_html_e( 'Copy of', 'sendforce-mail-relay' ); ?></span>
+					<span class="sendforce-detail-value" id="sendforce-log-copyof"></span>
+				</div>
 				<div class="sendforce-detail-row">
 					<span class="sendforce-detail-label"><?php esc_html_e( 'To', 'sendforce-mail-relay' ); ?></span>
 					<span class="sendforce-detail-value" id="sendforce-log-to"></span>

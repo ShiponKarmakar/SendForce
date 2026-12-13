@@ -78,6 +78,7 @@ class SendForce_Admin {
 		add_action( 'wp_ajax_sendforce_send_test_email', array( $this, 'ajax_send_test_email' ) );
 		add_action( 'wp_ajax_sendforce_get_provider', array( $this, 'ajax_get_provider' ) );
 		add_action( 'wp_ajax_sendforce_view_log', array( $this, 'ajax_view_log' ) );
+		add_action( 'wp_ajax_sendforce_resend_log', array( $this, 'ajax_resend_log' ) );
 		add_action( 'wp_ajax_sendforce_save_channel', array( $this, 'ajax_save_channel' ) );
 		add_action( 'wp_ajax_sendforce_toggle_channel', array( $this, 'ajax_toggle_channel' ) );
 		add_action( 'wp_ajax_sendforce_send_test_alert', array( $this, 'ajax_send_test_alert' ) );
@@ -944,6 +945,21 @@ class SendForce_Admin {
 					'save_connection'    => __( 'Save Connection', 'sendforce-mail-relay' ),
 					'validating'         => __( 'Validating data. Please wait…', 'sendforce-mail-relay' ),
 					'copied'             => __( 'Copied', 'sendforce-mail-relay' ),
+
+					// Resend / Forward from the Email Log.
+					'sending'            => __( 'Sending…', 'sendforce-mail-relay' ),
+					'resend'             => __( 'Resend', 'sendforce-mail-relay' ),
+					'resend_title_one'   => __( 'Resend this email?', 'sendforce-mail-relay' ),
+					/* translators: %d: number of emails */
+					'resend_title_many'  => __( 'Resend %d emails?', 'sendforce-mail-relay' ),
+					'resend_msg'         => __( 'Each email is sent again to its original recipients, including any Cc and Bcc, and gets a new log entry. Attachments are not stored, so they are not included.', 'sendforce-mail-relay' ),
+					/* translators: %d: maximum number of emails */
+					'resend_too_many'    => __( 'Select up to %d emails at a time.', 'sendforce-mail-relay' ),
+					'refresh_log'        => __( 'Refresh the log to see the new entries.', 'sendforce-mail-relay' ),
+					/* translators: %d: log entry ID */
+					'resend_of'          => __( 'Resend of log entry #%d', 'sendforce-mail-relay' ),
+					/* translators: %d: log entry ID */
+					'forward_of'         => __( 'Forwarded copy of log entry #%d', 'sendforce-mail-relay' ),
 					'request_failed'     => __( 'Request failed. Please try again.', 'sendforce-mail-relay' ),
 					'request_failed_short' => __( 'Request failed.', 'sendforce-mail-relay' ),
 					'network_error'      => __( 'Network error', 'sendforce-mail-relay' ),
@@ -1727,10 +1743,19 @@ class SendForce_Admin {
 		if ( $log ) {
 			$debug_pretty  = '';
 			$fallback_used = false;
+			$copy_of       = 0;
+			$copy_kind     = '';
 			if ( ! empty( $log->debug_data ) ) {
 				$decoded = json_decode( $log->debug_data, true );
 				if ( is_array( $decoded ) ) {
 					$fallback_used = ! empty( $decoded['fallback_used'] );
+					if ( ! empty( $decoded['forwarded_from'] ) ) {
+						$copy_of   = absint( $decoded['forwarded_from'] );
+						$copy_kind = 'forward';
+					} elseif ( ! empty( $decoded['resent_from'] ) ) {
+						$copy_of   = absint( $decoded['resent_from'] );
+						$copy_kind = 'resend';
+					}
 					$debug_pretty  = wp_json_encode( $decoded, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
 				} else {
 					$debug_pretty = (string) $log->debug_data;
@@ -1770,24 +1795,297 @@ class SendForce_Admin {
 
 			wp_send_json_success(
 				array(
-					'to'            => esc_html( $log->to_email ),
-					'subject'       => esc_html( $log->subject ),
-					'message'       => esc_html( $log->message ),
-					'headers'       => esc_html( $log->headers ),
-					'attachments'   => esc_html( $log->attachments ),
-					'status'        => esc_html( $log->status ),
-					'error'         => esc_html( $log->error ),
-					'created_at'    => esc_html( $log->created_at ),
-					// Sent raw — the client renders this via .text() which encodes safely.
-					// Pre-escaping with esc_html() would convert quotes to &quot; and corrupt the JSON view.
+					// All sent raw: the client renders every field with .text(),
+					// which encodes safely. Escaping here as well showed
+					// "Shop <shop@example.com>" as "Shop &lt;shop@example.com&gt;".
+					'to'            => (string) $log->to_email,
+					'subject'       => (string) $log->subject,
+					'message'       => (string) $log->message,
+					'headers'       => (string) $log->headers,
+					'attachments'   => (string) $log->attachments,
+					'status'        => (string) $log->status,
+					'error'         => (string) $log->error,
+					'created_at'    => (string) $log->created_at,
 					'debug_data'    => $debug_pretty,
 					'fallback_used' => (bool) $fallback_used,
 					'snapshot'      => $snapshot,
+					'id'            => (int) $log->id,
+					'has_body'      => '' !== trim( (string) $log->message ),
+					'copy_of'       => $copy_of,
+					'copy_kind'     => $copy_kind,
 				)
 			);
 		} else {
 			wp_send_json_error( __( 'Log entry not found.', 'sendforce-mail-relay' ) );
 		}
+	}
+
+	/**
+	 * Most log entries one Resend click may send. Each send waits for the
+	 * provider, so a larger batch risks the request timing out half way.
+	 */
+	const RESEND_BATCH_MAX = 25;
+
+	/**
+	 * AJAX: resend logged emails to their original recipients, or forward one
+	 * to other addresses.
+	 *
+	 * POST: log_ids[] (one or more), mode ("resend" or "forward"), and for a
+	 * forward, to (comma-separated addresses).
+	 *
+	 * Each email goes back through wp_mail(), so Smart Routing, the fallback
+	 * connection, Simulation Mode and the Email Log all apply as for any
+	 * other email, and every resend gets its own new log entry. It is sent
+	 * straight away even when the Email Queue is on, so the result can be
+	 * shown on the spot. Only emails whose body was logged can be resent.
+	 * Attachments are never stored, so a resent email goes without them.
+	 */
+	public function ajax_resend_log() {
+		check_ajax_referer( 'sendforce_nonce', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Unauthorized.', 'sendforce-mail-relay' ) ) );
+		}
+
+		$mode    = isset( $_POST['mode'] ) && 'forward' === sanitize_key( wp_unslash( $_POST['mode'] ) ) ? 'forward' : 'resend';
+		$log_ids = isset( $_POST['log_ids'] ) ? array_map( 'absint', (array) wp_unslash( $_POST['log_ids'] ) ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- each ID is cast with absint().
+		$log_ids = array_values( array_unique( array_filter( $log_ids ) ) );
+
+		if ( empty( $log_ids ) ) {
+			wp_send_json_error( array( 'message' => __( 'No email selected.', 'sendforce-mail-relay' ) ) );
+		}
+		if ( count( $log_ids ) > self::RESEND_BATCH_MAX ) {
+			wp_send_json_error(
+				array(
+					'message' => sprintf(
+						/* translators: %d: maximum number of emails per resend */
+						__( 'Select up to %d emails at a time.', 'sendforce-mail-relay' ),
+						self::RESEND_BATCH_MAX
+					),
+				)
+			);
+		}
+
+		$forward_to = array();
+		if ( 'forward' === $mode ) {
+			if ( 1 !== count( $log_ids ) ) {
+				wp_send_json_error( array( 'message' => __( 'Forward one email at a time.', 'sendforce-mail-relay' ) ) );
+			}
+			$raw_to = isset( $_POST['to'] ) ? sanitize_text_field( wp_unslash( $_POST['to'] ) ) : '';
+			foreach ( preg_split( '/[,;\s]+/', $raw_to, -1, PREG_SPLIT_NO_EMPTY ) as $addr ) {
+				$addr = sanitize_email( $addr );
+				if ( ! is_email( $addr ) ) {
+					wp_send_json_error(
+						array(
+							/* translators: %s: the address the user typed */
+							'message' => sprintf( __( '"%s" is not a valid email address.', 'sendforce-mail-relay' ), $addr ),
+						)
+					);
+				}
+				$forward_to[] = $addr;
+			}
+			$forward_to = array_values( array_unique( $forward_to ) );
+			if ( empty( $forward_to ) ) {
+				wp_send_json_error( array( 'message' => __( 'Enter an address to forward to.', 'sendforce-mail-relay' ) ) );
+			}
+			if ( count( $forward_to ) > 10 ) {
+				wp_send_json_error( array( 'message' => __( 'Forward to at most 10 addresses at a time.', 'sendforce-mail-relay' ) ) );
+			}
+		}
+
+		$result = array(
+			'sent'        => 0,
+			'failed'      => 0,
+			'no_body'     => 0,
+			'missing'     => 0,
+			'attachments' => 0,
+			'errors'      => array(),
+		);
+
+		foreach ( $log_ids as $log_id ) {
+			$log = SendForce_Logger::get_log( $log_id );
+			if ( ! $log ) {
+				++$result['missing'];
+				continue;
+			}
+			if ( '' === trim( (string) $log->message ) ) {
+				++$result['no_body'];
+				continue;
+			}
+			if ( '' !== trim( (string) $log->attachments ) ) {
+				++$result['attachments'];
+			}
+
+			$email = self::build_resend( $log, $mode, $forward_to );
+			$error = '';
+			$sent  = self::send_logged_copy( $email, $mode, (int) $log->id, $error );
+
+			if ( $sent ) {
+				++$result['sent'];
+			} else {
+				++$result['failed'];
+				if ( '' !== $error && count( $result['errors'] ) < 3 ) {
+					$result['errors'][] = $error;
+				}
+			}
+		}
+
+		$result['message'] = self::resend_summary( $mode, $result, $forward_to );
+		if ( 0 === $result['sent'] ) {
+			wp_send_json_error( $result );
+		}
+		wp_send_json_success( $result );
+	}
+
+	/**
+	 * Turn a log entry back into wp_mail() arguments.
+	 *
+	 * A forward goes only to the given addresses: the original To, Cc and Bcc
+	 * are dropped so nobody on the first email gets a second copy, and the
+	 * subject gets "Fwd:". Content-Type, From and Reply-To are kept, so the
+	 * email looks and replies the same.
+	 *
+	 * The log keeps the headers wp_mail() was given. An HTML email marked
+	 * only through the wp_mail_content_type filter (as Directorist does) has
+	 * no Content-Type header there, so an HTML-looking body without one gets
+	 * a text/html header back; otherwise it would arrive as raw HTML.
+	 *
+	 * @param object $log        Log row.
+	 * @param string $mode       "resend" or "forward".
+	 * @param array  $forward_to Forward recipients.
+	 * @return array { to, subject, message, headers }
+	 */
+	public static function build_resend( $log, $mode, $forward_to = array() ) {
+		$headers  = array();
+		$has_type = false;
+		foreach ( preg_split( '/\r\n|\r|\n/', (string) $log->headers ) as $line ) {
+			$line = trim( $line );
+			if ( '' === $line || false === strpos( $line, ':' ) ) {
+				continue;
+			}
+			$name = strtolower( trim( strstr( $line, ':', true ) ) );
+			if ( 'forward' === $mode && in_array( $name, array( 'to', 'cc', 'bcc' ), true ) ) {
+				continue;
+			}
+			if ( 'content-type' === $name ) {
+				$has_type = true;
+			}
+			$headers[] = $line;
+		}
+
+		$message = (string) $log->message;
+		if ( ! $has_type && preg_match( '/<(?:html|body|div|p|br|table|a|span|h[1-6])[\s>\/]/i', $message ) ) {
+			$headers[] = 'Content-Type: text/html; charset=UTF-8';
+		}
+
+		$subject = (string) $log->subject;
+		if ( 'forward' === $mode && ! preg_match( '/^\s*fwd?\s*:/i', $subject ) ) {
+			$subject = 'Fwd: ' . $subject;
+		}
+
+		return array(
+			'to'      => 'forward' === $mode ? $forward_to : (string) $log->to_email,
+			'subject' => $subject,
+			'message' => $message,
+			'headers' => $headers,
+		);
+	}
+
+	/**
+	 * Send one rebuilt email now, bypassing the Email Queue, and mark its new
+	 * log entry as a resend or forward of the original.
+	 *
+	 * @param array  $email  wp_mail() arguments from build_resend().
+	 * @param string $mode   "resend" or "forward".
+	 * @param int    $source ID of the original log entry.
+	 * @param string $error  Set to the failure reason, if any.
+	 * @return bool Whether wp_mail() reported success.
+	 */
+	private static function send_logged_copy( $email, $mode, $source, &$error ) {
+		$simulated = false;
+		$capture   = static function ( $wp_error ) use ( &$error, &$simulated ) {
+			if ( is_wp_error( $wp_error ) ) {
+				$error = $wp_error->get_error_message();
+				if ( 'sendforce_simulation' === $wp_error->get_error_code() ) {
+					$simulated = true;
+				}
+			}
+		};
+		$tag = static function ( $row ) use ( $mode, $source ) {
+			if ( ! is_array( $row ) ) {
+				return $row;
+			}
+			$debug = ! empty( $row['debug_data'] ) ? json_decode( $row['debug_data'], true ) : array();
+			$debug = is_array( $debug ) ? $debug : array();
+			$debug[ 'forward' === $mode ? 'forwarded_from' : 'resent_from' ] = $source;
+			$row['debug_data'] = wp_json_encode( $debug );
+			return $row;
+		};
+
+		add_action( 'wp_mail_failed', $capture );
+		add_filter( 'sendforce_log_entry', $tag, 5 );
+		if ( class_exists( 'SendForce_Queue' ) ) {
+			SendForce_Queue::$bypass_once = true;
+		}
+
+		$sent = wp_mail( $email['to'], $email['subject'], $email['message'], $email['headers'] );
+
+		if ( class_exists( 'SendForce_Queue' ) ) {
+			SendForce_Queue::$bypass_once = false;
+		}
+		remove_filter( 'sendforce_log_entry', $tag, 5 );
+		remove_action( 'wp_mail_failed', $capture );
+
+		// Simulation Mode tells wp_mail() the email went, but nothing was
+		// sent. Any other error with a true result is the main connection
+		// failing and the fallback delivering it, which is a success.
+		if ( $simulated ) {
+			return false;
+		}
+		if ( $sent ) {
+			$error = '';
+		}
+		return (bool) $sent;
+	}
+
+	/**
+	 * One plain sentence describing what a resend or forward did.
+	 *
+	 * @param string $mode       "resend" or "forward".
+	 * @param array  $r          Counts from ajax_resend_log().
+	 * @param array  $forward_to Forward recipients.
+	 * @return string
+	 */
+	private static function resend_summary( $mode, $r, $forward_to ) {
+		$parts = array();
+		if ( 'forward' === $mode ) {
+			if ( $r['sent'] ) {
+				/* translators: %s: comma-separated email addresses */
+				$parts[] = sprintf( __( 'Forwarded to %s.', 'sendforce-mail-relay' ), implode( ', ', $forward_to ) );
+			}
+		} elseif ( $r['sent'] ) {
+			/* translators: %d: number of emails */
+			$parts[] = sprintf( _n( 'Resent %d email.', 'Resent %d emails.', $r['sent'], 'sendforce-mail-relay' ), $r['sent'] );
+		}
+		if ( $r['failed'] ) {
+			/* translators: %d: number of emails */
+			$parts[] = sprintf( _n( '%d failed to send.', '%d failed to send.', $r['failed'], 'sendforce-mail-relay' ), $r['failed'] );
+			if ( ! empty( $r['errors'] ) ) {
+				$parts[] = implode( ' ', array_unique( $r['errors'] ) );
+			}
+		}
+		if ( $r['no_body'] ) {
+			/* translators: %d: number of emails */
+			$parts[] = sprintf( _n( '%d skipped: its message body was not logged, so there is nothing to send. Turn on Settings → Email Log → Log Email Body to keep it for future emails.', '%d skipped: their message body was not logged, so there is nothing to send. Turn on Settings → Email Log → Log Email Body to keep it for future emails.', $r['no_body'], 'sendforce-mail-relay' ), $r['no_body'] );
+		}
+		if ( $r['missing'] ) {
+			/* translators: %d: number of emails */
+			$parts[] = sprintf( _n( '%d skipped: the log entry no longer exists.', '%d skipped: the log entries no longer exist.', $r['missing'], 'sendforce-mail-relay' ), $r['missing'] );
+		}
+		if ( $r['attachments'] && $r['sent'] ) {
+			$parts[] = __( 'Attachments are not stored in the log, so they were not included.', 'sendforce-mail-relay' );
+		}
+		return implode( ' ', $parts );
 	}
 
 	/**

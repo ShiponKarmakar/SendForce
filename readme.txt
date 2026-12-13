@@ -71,7 +71,7 @@ https://youtu.be/v2aGLxYjhV8
 * **Multiple connections with automatic fallback** — configure a primary connection (e.g. Amazon SES) plus a fallback (e.g. Mailgun, SMTP, or PHP mail). If the primary returns an error, the fallback is attempted automatically. Both attempts are logged so you have a full audit trail; recovered emails carry a "Recovered via fallback" badge in the log detail view.
 * **Smart Routing Rules** — send different emails through different connections based on rules you define. Match by recipient domain, recipient pattern (glob), sender email or domain, source plugin (auto-detected for WooCommerce, Contact Form 7, WPForms, Gravity Forms, Ninja Forms, Fluent Forms, Forminator, Easy Digital Downloads, MemberPress, LearnDash, MailPoet, BuddyPress, bbPress and more), subject contains, time of day, or weekday. Rules are evaluated top-down (first match wins) and send through the connection you choose (including a PHP Mail connection). Includes inline rule editor, master enable/disable toggle, "Test Routing" tool, and a "via rule:" badge on the Email Log so you can see exactly which rule fired for any send.
 * **One-click provider presets** — pre-filled host, port, encryption, and API endpoint for every supported provider. Just paste your API key or password.
-* **Email Log** — every outgoing email logged with status, recipient, subject, headers, error message, and timestamp. Filter by status, search by keyword, filter by date range, export to CSV or JSON.
+* **Email Log** — every outgoing email logged with status, recipient, subject, headers, error message, and timestamp. Filter by status, search by keyword, filter by date range, export to CSV or JSON. Resend any logged email to its original recipients (one at a time or up to 25 at once), or forward a copy to another address.
 * **Email Queue with retry and per-connection pacing** — queue mode prevents rate-limit errors and timeouts on bulk sends. Set a "Max emails per minute" on each connection (e.g. a slow pace for Gmail API, a fast one for Amazon SES). Failed emails auto-retry on exponential backoff (5 min → 15 min → 45 min).
 * **Email Test page** — send a test email with live SMTP debug log output. Diagnose connection problems instantly.
 * **Failure alerts** — push delivery failures to Telegram, Slack, Discord, Microsoft Teams, Google Chat, Pushover, or any custom webhook.
@@ -378,6 +378,11 @@ We recommend adding a note to your site's privacy policy if you log email conten
 == Changelog ==
 
 For the **complete** release history with full detail on every change, see the [full changelog on GitHub](https://github.com/ShiponKarmakar/SendForce/blob/main/CHANGELOG.md) (also bundled with the plugin as CHANGELOG.md) or open the **What's New** tab inside SendForce in your WordPress admin. The section below is condensed to fit within WordPress.org's 5,000-word changelog limit.
+
+= 1.2.4 =
+* New: Resend emails from the Email Log, one at a time or up to 25 at once, or forward a copy to other addresses. Each goes through your normal connection and routing, and gets its own log entry marked as a resend or forward. Needs "Log Email Body" on; attachments aren't stored, so they aren't included.
+* Fixed: The email details window showed names in addresses as `&lt;shop@example.com&gt;` instead of `<shop@example.com>`.
+* Changed: Plugin Check no longer reports warnings for SendForce's code.
 
 = 1.2.3 =
 * New: Import from Post SMTP, SMTP Mailer and WP SMTP (Kadence Mail): connections, credentials, sender, fallback and WP SMTP's per-sender routing, with a preview first and nothing in SendForce overwritten.

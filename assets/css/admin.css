@@ -5372,12 +5372,71 @@ textarea.sendforce-textarea {
 	margin-left: auto;
 }
 
-#sendforce-log-copy-snapshot .dashicons {
+#sendforce-log-copy-snapshot .dashicons,
+#sendforce-log-resend .dashicons,
+#sendforce-log-forward-toggle .dashicons {
 	font-size: 14px;
 	width: 14px;
 	height: 14px;
 	vertical-align: text-bottom;
 	margin-right: 2px;
+}
+
+/* Resend / Forward from the Email Log */
+#sendforce-log-modal .sendforce-modal-header-actions {
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+#sendforce-log-modal-notice,
+.sendforce-log-nobody-note,
+.sendforce-log-forward-row {
+	margin-bottom: 16px;
+}
+
+.sendforce-log-nobody-note {
+	padding: 10px 14px;
+	border-radius: var(--sf-radius-xs);
+	background: var(--sf-warning-light);
+	color: #92400E;
+	font-size: 13px;
+}
+
+.sendforce-log-forward-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 12px 14px;
+	border: 1px solid var(--sf-border);
+	border-radius: var(--sf-radius-xs);
+}
+
+.sendforce-log-forward-row label {
+	font-weight: 600;
+	font-size: 13px;
+	color: var(--sf-text);
+}
+
+.sendforce-log-forward-row .sendforce-input {
+	flex: 1 1 240px;
+	min-width: 0;
+}
+
+.sendforce-log-forward-help {
+	flex-basis: 100%;
+	margin: 0;
+	font-size: 12px;
+	color: var(--sf-text-secondary);
+}
+
+.sendforce-log-action-notice {
+	margin-bottom: 12px;
+}
+
+.sendforce-td-actions .sendforce-resend-log {
+	margin-left: 4px;
 }
 
 /* ========================================
