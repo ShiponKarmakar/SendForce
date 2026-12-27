@@ -1896,6 +1896,12 @@ input[type="number"].sendforce-input:focus {
 /* ========================================
    Modal
    ======================================== */
+/* The confirm dialog can be opened from inside another modal (Resend in the
+   Email Details window). It must sit above it, or it opens out of sight. */
+#sendforce-confirm-modal {
+	z-index: 100002;
+}
+
 .sendforce-modal {
 	position: fixed;
 	top: 0;

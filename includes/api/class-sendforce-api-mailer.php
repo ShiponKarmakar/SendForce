@@ -260,7 +260,9 @@ abstract class SendForce_API_Mailer {
 		if ( is_string( $to ) ) {
 			$to = explode( ',', $to );
 		}
-		return array_map( 'trim', $to );
+		// Drop empty entries ("a@x.com," or an empty array slot): wp_mail()
+		// skips them, and a provider rejects the whole email over one.
+		return array_values( array_filter( array_map( 'trim', (array) $to ), 'strlen' ) );
 	}
 
 	/**
@@ -824,10 +826,10 @@ abstract class SendForce_API_Mailer {
 
 			switch ( $name ) {
 				case 'cc':
-					$parsed['cc'] = array_merge( $parsed['cc'], array_map( 'trim', explode( ',', $value ) ) );
+					$parsed['cc'] = array_merge( $parsed['cc'], array_filter( array_map( 'trim', explode( ',', $value ) ), 'strlen' ) );
 					break;
 				case 'bcc':
-					$parsed['bcc'] = array_merge( $parsed['bcc'], array_map( 'trim', explode( ',', $value ) ) );
+					$parsed['bcc'] = array_merge( $parsed['bcc'], array_filter( array_map( 'trim', explode( ',', $value ) ), 'strlen' ) );
 					break;
 				case 'reply-to':
 					$parsed['reply_to'] = $value;
@@ -889,13 +891,19 @@ abstract class SendForce_API_Mailer {
 		// re-leak the API key. Always redact the response body too.
 		$safe_resp_body = $this->redact_body( $resp_body );
 
+		// The request body is the email itself. Keep it only when the site
+		// owner has asked for email content to be stored (Log Email Body) or
+		// is debugging; otherwise the log would hold the first part of every
+		// email — password-reset links included — with that setting off.
+		$keep_req_body = ! empty( $this->settings['log_email_body'] ) || ! empty( $this->settings['developer_debug'] );
+
 		$this->last_debug = array(
 			'provider'    => $provider,
-			'url'         => $url,
+			'url'         => self::redact_url( $url ),
 			'req_headers' => $safe_headers,
-			'req_body'    => mb_strimwidth( $safe_req_body, 0, 4000, '…' ),
+			'req_body'    => $keep_req_body ? self::trim_text( $safe_req_body, 4000 ) : '',
 			'resp_code'   => $resp_code,
-			'resp_body'   => mb_strimwidth( $safe_resp_body, 0, 4000, '…' ),
+			'resp_body'   => self::trim_text( $safe_resp_body, 4000 ),
 			'timestamp'   => current_time( 'mysql' ),
 		);
 
@@ -914,13 +922,63 @@ abstract class SendForce_API_Mailer {
 		$out = array();
 		foreach ( (array) $headers as $name => $value ) {
 			$lower = strtolower( (string) $name );
-			if ( in_array( $lower, array( 'authorization', 'x-api-key', 'api-key', 'x-server-api-key', 'x-postmark-server-token' ), true ) ) {
+			if ( self::is_secret_header( $lower ) ) {
 				$out[ $name ] = '[REDACTED]';
 			} else {
 				$out[ $name ] = $value;
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * Whether a request header carries a credential and must not be logged.
+	 *
+	 * Known names first, then anything that looks like one — so a provider
+	 * added later with its own header name (Pepipost's "api_key", Elastic
+	 * Email's "X-ElasticEmail-ApiKey") is covered without touching this list.
+	 *
+	 * @param string $lower_name Header name, lower-cased.
+	 * @return bool
+	 */
+	public static function is_secret_header( $lower_name ) {
+		$known = array( 'authorization', 'x-api-key', 'api-key', 'api_key', 'x-server-api-key', 'x-postmark-server-token', 'x-elasticemail-apikey', 'x-auth-token', 'cookie' );
+		if ( in_array( $lower_name, $known, true ) ) {
+			return true;
+		}
+		return (bool) preg_match( '/api[-_]?key|token|secret|password/', $lower_name );
+	}
+
+	/**
+	 * Remove credentials from a request URL before it is logged. Moosend, for
+	 * one, takes its API key as a query argument.
+	 *
+	 * @param string $url Request URL.
+	 * @return string
+	 */
+	public static function redact_url( $url ) {
+		return (string) preg_replace(
+			'/([?&](?:api[-_]?key|key|token|access_token|secret|password)=)[^&#]*/i',
+			'$1[REDACTED]',
+			(string) $url
+		);
+	}
+
+	/**
+	 * Shorten text to a width, with an ellipsis. mb_strimwidth() comes from
+	 * the mbstring extension, which WordPress does not polyfill; without this
+	 * guard a host lacking it hit a fatal error on every API send.
+	 *
+	 * @param string $text  Text to shorten.
+	 * @param int    $width Maximum width.
+	 * @return string
+	 */
+	public static function trim_text( $text, $width ) {
+		$text = (string) $text;
+		if ( function_exists( 'mb_strimwidth' ) ) {
+			return mb_strimwidth( $text, 0, $width, '…' );
+		}
+		return strlen( $text ) > $width ? substr( $text, 0, max( 0, $width - 1 ) ) . '…' : $text;
 	}
 
 	/**

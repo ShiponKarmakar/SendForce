@@ -270,7 +270,7 @@ class SendForce_API_Outlook extends SendForce_API_Mailer {
 				'provider'  => $this->get_name(),
 				'url'       => $url,
 				'resp_code' => $code,
-				'resp_body' => mb_strimwidth( (string) wp_remote_retrieve_body( $response ), 0, 4000, '…' ),
+				'resp_body' => SendForce_API_Mailer::trim_text( (string) wp_remote_retrieve_body( $response ), 4000 ),
 				'timestamp' => current_time( 'mysql' ),
 			);
 			return false;
@@ -327,13 +327,69 @@ class SendForce_API_Outlook extends SendForce_API_Mailer {
 				'provider'  => $this->get_name(),
 				'url'       => $url,
 				'resp_code' => $code,
-				'resp_body' => mb_strimwidth( (string) wp_remote_retrieve_body( $response ), 0, 4000, '…' ),
+				'resp_body' => SendForce_API_Mailer::trim_text( (string) wp_remote_retrieve_body( $response ), 4000 ),
 				'timestamp' => current_time( 'mysql' ),
 			);
 			return false;
 		}
 
 		$body = json_decode( wp_remote_retrieve_body( $response ), true );
+
+		// Microsoft hands out a new refresh token with every refresh, and each
+		// one stops working 90 days after it was issued. Keep the newest, or the
+		// connection dies 90 days after "Connect with Microsoft" was clicked.
+		if ( ! empty( $body['access_token'] ) && ! empty( $body['refresh_token'] ) && $body['refresh_token'] !== $refresh_token ) {
+			$this->store_refresh_token( $refresh_token, (string) $body['refresh_token'] );
+		}
+
 		return $body['access_token'] ?? false;
+	}
+
+	/**
+	 * Replace this connection's stored refresh token with a newer one.
+	 *
+	 * The connection is found by the token it currently holds, so a connection
+	 * that was reconnected or deleted meanwhile is left alone.
+	 *
+	 * @param string $old_token The refresh token just used.
+	 * @param string $new_token The one Microsoft returned in its place.
+	 */
+	private function store_refresh_token( $old_token, $new_token ) {
+		// Once a day is plenty against a 90-day lifetime, and spares a database
+		// write on every single email.
+		$throttle = 'sendforce_ol_rot_' . md5( (string) ( $this->settings['outlook_client_id'] ?? '' ) . '|' . $old_token );
+		if ( get_transient( $throttle ) ) {
+			return;
+		}
+
+		$encrypted = SendForce_Mailer::encrypt_password( $new_token );
+		if ( '' === $encrypted ) {
+			return;
+		}
+
+		// Read fresh from the database: this request's copy may be stale.
+		wp_cache_delete( 'sendforce_connections', 'options' );
+		wp_cache_delete( 'alloptions', 'options' );
+		$connections = get_option( 'sendforce_connections', array() );
+		if ( ! is_array( $connections ) ) {
+			return;
+		}
+
+		foreach ( $connections as $i => $conn ) {
+			if ( ! is_array( $conn ) || 'outlook' !== ( $conn['provider'] ?? '' ) || empty( $conn['password'] ) ) {
+				continue;
+			}
+			if ( ( $conn['outlook_client_id'] ?? '' ) !== ( $this->settings['outlook_client_id'] ?? '' ) ) {
+				continue;
+			}
+			if ( SendForce_Mailer::decrypt_password( $conn['password'] ) !== $old_token ) {
+				continue;
+			}
+			$connections[ $i ]['password'] = $encrypted;
+			update_option( 'sendforce_connections', $connections );
+			$this->settings['password'] = $encrypted;
+			set_transient( 'sendforce_ol_rot_' . md5( (string) ( $this->settings['outlook_client_id'] ?? '' ) . '|' . $new_token ), 1, DAY_IN_SECONDS );
+			return;
+		}
 	}
 }

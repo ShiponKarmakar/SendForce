@@ -39,6 +39,95 @@ class SendForce_Logger {
 
 		// Schedule log cleanup.
 		add_action( 'sendforce_cleanup_logs', array( $this, 'cleanup_old_logs' ) );
+		add_action( 'sendforce_cleanup_logs', array( __CLASS__, 'scrub_logged_keys' ) );
+	}
+
+	/**
+	 * Remove API keys that versions before 1.2.5 wrote into the Email Log.
+	 *
+	 * Three providers send their key somewhere the redaction did not look —
+	 * Pepipost in an "api_key" header, Elastic Email in "X-ElasticEmail-ApiKey",
+	 * Moosend in the request URL — so each logged send kept the key in its
+	 * debug data. New entries are redacted as they are written; this cleans
+	 * the ones already stored.
+	 *
+	 * Works through the table in id order, a bounded amount per run, and
+	 * remembers where it stopped; once it reaches the end it never runs again.
+	 *
+	 * @param int $max_rows Most rows to rewrite in this run.
+	 */
+	public static function scrub_logged_keys( $max_rows = 5000 ) {
+		global $wpdb;
+
+		$state = get_option( 'sendforce_keys_scrubbed', 0 );
+		if ( 'done' === $state ) {
+			return;
+		}
+		$last_id  = absint( $state );
+		$max_rows = $max_rows > 0 ? (int) $max_rows : 5000;
+		$table    = $wpdb->prefix . 'sendforce_logs';
+		$done     = 0;
+
+		while ( $done < $max_rows ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table name is $wpdb->prefix + literal; values are parameterized.
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					"SELECT id, debug_data FROM {$wpdb->prefix}sendforce_logs
+					WHERE id > %d AND ( debug_data LIKE %s OR debug_data LIKE %s OR debug_data LIKE %s )
+					ORDER BY id ASC LIMIT 200",
+					$last_id,
+					'%' . $wpdb->esc_like( '"api_key"' ) . '%',
+					'%' . $wpdb->esc_like( 'ElasticEmail-ApiKey' ) . '%',
+					'%' . $wpdb->esc_like( 'apikey=' ) . '%'
+				)
+			);
+			if ( null === $rows ) {
+				return; // Table missing or query failed: try again another day.
+			}
+			if ( empty( $rows ) ) {
+				update_option( 'sendforce_keys_scrubbed', 'done', false );
+				return;
+			}
+
+			foreach ( $rows as $row ) {
+				$last_id = (int) $row->id;
+				$clean   = self::scrub_debug_data( (string) $row->debug_data );
+				if ( $clean !== $row->debug_data ) {
+					$wpdb->update( $table, array( 'debug_data' => $clean ), array( 'id' => $last_id ), array( '%s' ), array( '%d' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				}
+				++$done;
+			}
+			update_option( 'sendforce_keys_scrubbed', $last_id, false );
+		}
+	}
+
+	/**
+	 * Redact credentials in one stored debug_data value.
+	 *
+	 * @param string $debug_data JSON as stored in the log.
+	 * @return string
+	 */
+	public static function scrub_debug_data( $debug_data ) {
+		$data = json_decode( $debug_data, true );
+
+		if ( ! is_array( $data ) ) {
+			// Not readable as JSON (cut short, perhaps): sweep the raw text.
+			$debug_data = preg_replace( '/("(?:api_key|X-ElasticEmail-ApiKey)"\s*:\s*")[^"]*"/i', '$1[REDACTED]"', $debug_data );
+			return (string) preg_replace( '/(apikey=)[^"&\\\s]*/i', '$1[REDACTED]', (string) $debug_data );
+		}
+
+		if ( isset( $data['req_headers'] ) && is_array( $data['req_headers'] ) ) {
+			foreach ( $data['req_headers'] as $name => $value ) {
+				if ( SendForce_API_Mailer::is_secret_header( strtolower( (string) $name ) ) ) {
+					$data['req_headers'][ $name ] = '[REDACTED]';
+				}
+			}
+		}
+		if ( isset( $data['url'] ) && is_string( $data['url'] ) ) {
+			$data['url'] = SendForce_API_Mailer::redact_url( $data['url'] );
+		}
+
+		return (string) wp_json_encode( $data );
 	}
 
 	/**
@@ -106,9 +195,15 @@ class SendForce_Logger {
 			$message = $mail_data['message'];
 		}
 
+		// WordPress strips Cc, Bcc, Reply-To, From and Content-Type out of the
+		// headers it reports for its own (SMTP / PHP mail) sends; log what the
+		// caller actually passed, or a Resend would go out without them.
 		$headers = '';
 		if ( isset( $mail_data['headers'] ) ) {
-			$headers = is_array( $mail_data['headers'] ) ? implode( "\n", $mail_data['headers'] ) : $mail_data['headers'];
+			$headers = class_exists( 'SendForce_Mailer' )
+				? SendForce_Mailer::restore_headers( $mail_data, $this->current_mail )
+				: $mail_data['headers'];
+			$headers = is_array( $headers ) ? implode( "\n", array_map( 'strval', $headers ) ) : (string) $headers;
 		}
 
 		// Store ONLY the filename basenames of attachments, never the full
@@ -263,7 +358,8 @@ class SendForce_Logger {
 		$deleted = $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->prepare(
 				"DELETE FROM {$wpdb->prefix}sendforce_logs WHERE created_at < %s",
-				gmdate( 'Y-m-d H:i:s', strtotime( "-{$retention_days} days" ) )
+				// created_at is stored in site time, so the cut-off must be too.
+				wp_date( 'Y-m-d H:i:s', time() - ( $retention_days * DAY_IN_SECONDS ) )
 			)
 		);
 

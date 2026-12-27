@@ -42,6 +42,15 @@ class SendForce_Router {
 	public static $last_matched_rule = array();
 
 	/**
+	 * The plugin an email came from, when the call stack can no longer tell:
+	 * the Email Queue records it as the email is queued and sets this while it
+	 * sends. Null means "work it out from the call stack".
+	 *
+	 * @var string|null
+	 */
+	public static $source_override = null;
+
+	/**
 	 * Resolve which connection settings should be used for a given wp_mail
 	 * call. Returns null when no rule matches and the caller should use the
 	 * global primary connection.
@@ -58,14 +67,18 @@ class SendForce_Router {
 			return null;
 		}
 
-		$key = md5( wp_json_encode( $atts ) );
-		if ( isset( self::$cache[ $key ] ) ) {
-			return self::$cache[ $key ];
-		}
-
 		$rules = self::get_active_rules();
 		if ( empty( $rules ) ) {
-			return self::$cache[ $key ] = null;
+			return null;
+		}
+
+		// Cache per email AND per sender: the same email is resolved more than
+		// once in a request (rate-limit check, then the send). The matched rule
+		// is cached with the settings so its label still reaches the log.
+		$key = md5( wp_json_encode( $atts ) . '|' . self::detect_source_plugin() );
+		if ( array_key_exists( $key, self::$cache ) ) {
+			self::$last_matched_rule = self::$cache[ $key ]['rule'];
+			return self::$cache[ $key ]['settings'];
 		}
 
 		$context = self::build_context( $atts );
@@ -85,10 +98,18 @@ class SendForce_Router {
 				'id'    => (int) $rule['id'],
 				'label' => (string) $rule['label'],
 			);
-			return self::$cache[ $key ] = $settings;
+			self::$cache[ $key ] = array(
+				'settings' => $settings,
+				'rule'     => self::$last_matched_rule,
+			);
+			return $settings;
 		}
 
-		return self::$cache[ $key ] = null;
+		self::$cache[ $key ] = array(
+			'settings' => null,
+			'rule'     => array(),
+		);
+		return null;
 	}
 
 	/**
@@ -99,6 +120,11 @@ class SendForce_Router {
 	 * @return string Plugin slug, or "wordpress-core".
 	 */
 	public static function detect_source_plugin() {
+		// Set by the Email Queue while it sends an email it stored earlier.
+		if ( null !== self::$source_override && '' !== self::$source_override ) {
+			return self::$source_override;
+		}
+
 		// 25 frames is plenty — wp_mail is called shallow from most plugins.
 		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- intentional, used to identify caller.
 		$trace      = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 25 );

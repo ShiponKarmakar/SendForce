@@ -11,7 +11,54 @@ Every release, in full detail.
 > [!NOTE]
 > WordPress.org shows a shorter version of this history, because its readme changelog is capped at 5,000 words. Nothing is cut here. The **What's New** tab inside SendForce reads this same file, so you can browse it without leaving WordPress.
 
-**Jump to:** [1.2.4](#124) · [1.2.3](#123) · [1.2.2](#122) · [1.2.1](#121) · [1.2.0](#120) · [1.1.3](#113) · [1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.x releases](#earlier-releases-10x)
+**Jump to:** [1.2.5](#125) · [1.2.4](#124) · [1.2.3](#123) · [1.2.2](#122) · [1.2.1](#121) · [1.2.0](#120) · [1.1.3](#113) · [1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.x releases](#earlier-releases-10x)
+
+## 1.2.5
+
+<sub>Not released yet</sub>
+
+A full review of the plugin after 1.2.4. Every fix below was reproduced on 1.2.4 first, then checked again after the change.
+
+* **Security — three providers' API keys were written into the Email Log.** Each logged send keeps a record of the request for troubleshooting, with credentials blanked out. Pepipost sends its key in a header named `api_key`, Elastic Email in `X-ElasticEmail-ApiKey`, and Moosend in the request address, and none of the three was on the list of things to blank. The key was stored with every email sent through them, and showed in the email's details and in **Copy diagnostic snapshot**. Only administrators can see the log, and the key never left your site on its own.
+  * Keys are now blanked for these three, and for any header or address argument that looks like a credential, so a provider added later can't repeat this.
+  * **Old entries are cleaned for you.** On update, and then with the daily log clean-up until it has been through the whole log, SendForce replaces the stored keys with `[REDACTED]`. Nothing else in those entries changes.
+  * If you use Pepipost, Elastic Email or Moosend and have ever pasted a diagnostic snapshot into a support thread, or run with Developer Debug writing to `debug.log`, create a new API key at the provider and save it in the connection.
+* **Fixed — SMTP connections: the fallback and the Email Log lost Cc, Bcc, Reply-To and the HTML setting.** When WordPress itself sends (any SMTP or PHP Mail connection) it reports the email afterwards with those headers already taken out. SendForce built the fallback send and the log entry from that report.
+  * A failed SMTP send that fell back to another connection went out without Cc, Bcc or Reply-To, and an HTML email arrived as raw HTML source.
+  * Every log entry for an SMTP send stored bare header values with no names, so **Resend** sent it again without Cc, Bcc, Reply-To or From.
+  * SendForce now keeps the headers the email was sent with and uses those. API connections were not affected.
+* **Fixed — an SMTP fallback garbled accented and non-Latin text.** The fallback mailer labelled every email ISO-8859-1 while the text was UTF-8, so "Žluťoučký" or Cyrillic arrived as mojibake in the subject and body. It now uses the email's own charset, or the site's.
+* **Fixed — with the Email Queue on, "sent by plugin" routing rules never matched.** Smart Routing works out the sending plugin from the code that called `wp_mail()`. The queue sends later from cron, where that is always WordPress itself, so a "WooCommerce → this connection" rule was skipped and a "WordPress core" rule caught every queued email. The queue now records the sender as it stores the email and routing uses that. The log entry also names the matched rule again (it was lost for queued emails).
+* **Fixed — a queued email that crashed PHP was retried for ever.** An attempt was only counted after a send returned. An email that ran the server out of memory or time (a very large attachment) never returned, so it was put back every ten minutes with no limit, and if the email had in fact gone before the crash it was sent again each time. Attempts are now counted when a send starts, and after the last one the row is marked failed with the reason.
+* **Fixed — re-editing a connection without reloading the page could blank it.** After saving, the page kept only the connection's name and type. Clicking **Edit** again (most easily right after adding a second connection) opened the form with the host, username, region or client ID empty, and **Save** stored them empty. The page now keeps everything that was saved, except passwords and keys, which never go back to the browser.
+* **Fixed — Resend in the Email Details window seemed to do nothing.** Its confirm window opened behind the details window. Keyboard focus still moved to the hidden button, so pressing Enter sent the email. The confirm window now opens on top.
+* **Fixed — Microsoft 365 connections stopped working about 90 days after connecting.** Microsoft issues a new sign-in token each time one is used, and each expires 90 days after it was issued. SendForce kept using the first one. It now stores the newer token (encrypted, at most once a day).
+* **Fixed — Mandrill rejections were logged as sent.** Mandrill answers "OK" even when it refuses an email and reports the result per recipient. A rejected or invalid recipient now counts as a failure, so retry, the fallback and failure alerts work.
+* **Fixed — pressing Enter after cancelling "Delete routing rule?" deleted the rule.** The dialog's key handler stayed active after Cancel, and the next Enter pressed anywhere on the page confirmed it.
+* **Fixed — times and day totals were off on sites not on UTC.**
+  * Email Log, Dashboard and Queue times were shifted by the site's UTC offset (an email sent at 10:00 on a UTC+6 site showed as 16:00). The details window was already right.
+  * The Dashboard chart left today's emails out for the first hours of the day on sites ahead of UTC, and "this week" could cover eight days.
+  * The daily summary counted 16 to 30 hours instead of 24, depending on the offset, and log clean-up was off by the same amount.
+* **Fixed — the daily summary was never sent on non-English sites.** The check for "is today one of the chosen days" used a translated day name ("Mo" in German) against English settings.
+* **Fixed — importing did not bring a forced From address across.** The importer only set the sender when SendForce had none, but a new install always starts with the admin email as sender. After importing from a plugin that forced `noreply@shop.com`, emails went out From the admin address, which the provider may refuse. On a site with no SendForce connections yet, the importer now treats that starting address as "none". A sender you set yourself is still never replaced.
+* **Fixed — a deleted connection could be saved back as Primary.** Deleting a connection left it in the Primary and Fallback lists until the page was reloaded. It is removed from them now, and the server refuses a connection that no longer exists.
+* **Fixed — the CSV export of the Email Log.** A specially written subject (a backslash before a quote) could start a new cell beginning with `=`, getting past the protection against spreadsheet formulas. The export also ignored the Connection filter and exported every connection's emails.
+* **Fixed — smaller things.**
+  * Saving Settings or Alerts now says "Settings saved.", and a rejected From Email shows its message instead of reverting silently.
+  * The message after returning from Google or Microsoft sign-in (for example "access denied") was never shown.
+  * The Encryption and Region dropdowns could show the wrong label when editing (TLS for an SSL connection); the saved value was right.
+  * Adding a Gmail or Microsoft 365 connection straight after editing another could act on the one edited before.
+  * On a network, daily log clean-up and the summary did not come back on sub-sites after Network Deactivate and Activate.
+  * Sent emails were never removed from the queue table, which only grew. They are now removed 30 days after sending (filter `sendforce_queue_sent_retention_days`).
+  * An empty recipient (`a@example.com,` with a trailing comma, or an empty Cc) made API providers reject the whole email.
+  * A no-login SMTP connection used right after another connection in the same request was handed that connection's username and password.
+  * API sends no longer need PHP's mbstring extension, which a few hosts lack.
+  * Test Routing left its button stuck on "Testing…" when the request failed; the Smart Routing switch now flips back if saving fails.
+  * System Info reported every alert channel as having no credential.
+* **Changed — email content is no longer kept in the log when Log Email Body is off.** The troubleshooting record stored the first part of each API request, which is the email itself, whatever that setting said. It is now kept only with Log Email Body or Developer Debug on.
+* **Tested with WordPress 7.2.**
+* **Tested** on a throwaway site with every outgoing request and email captured, never sent: 98 server-side checks, and the same checks run against 1.2.4 to confirm they fail there. In the browser: Resend from the details window, connection add / edit again / delete, the saved notice, the sign-in notice, the routing dialog with Cancel then Enter, and the CSV export.
+* **Known limits, not changed in this release.** With the Email Queue on, attachments are stored as file paths, so a file the sending plugin deletes straight after sending (some form uploads) is gone by the time the queue sends. API connections pass on Cc, Bcc, Reply-To and Content-Type but not other custom headers such as `List-Unsubscribe`.
 
 ## 1.2.4
 

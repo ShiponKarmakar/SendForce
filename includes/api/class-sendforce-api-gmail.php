@@ -159,7 +159,7 @@ class SendForce_API_Gmail extends SendForce_API_Mailer {
 				'provider'  => $this->get_name(),
 				'url'       => $url,
 				'resp_code' => $code,
-				'resp_body' => mb_strimwidth( (string) wp_remote_retrieve_body( $response ), 0, 4000, '…' ),
+				'resp_body' => SendForce_API_Mailer::trim_text( (string) wp_remote_retrieve_body( $response ), 4000 ),
 				'timestamp' => current_time( 'mysql' ),
 			);
 			return false;

@@ -168,6 +168,7 @@
 						$( '#sf-conn-host' ).val( data.host );
 						$( '#sf-conn-port' ).val( data.port );
 						$( '#sf-conn-enc' ).val( data.encryption );
+						$( '#sf-conn-enc' ).each( function() { this.dispatchEvent( new CustomEvent( 'sendforce:rebuild' ) ); } );
 						$( '#sf-conn-auth' ).prop( 'checked', true );
 
 						// Update label text.
@@ -394,6 +395,15 @@
 										return c.id !== id;
 									});
 								}
+								// It can no longer be chosen as Primary or Fallback.
+								$( 'select[name="sendforce_settings[default_connection]"], select[name="sendforce_settings[fallback_connection]"]' ).each( function() {
+									var $select = $( this );
+									if ( $select.val() === id ) {
+										$select.val( '' );
+									}
+									$select.find( 'option' ).filter( function() { return this.value === id; } ).remove();
+									this.dispatchEvent( new CustomEvent( 'sendforce:rebuild' ) );
+								});
 							});
 						} else {
 							$btn.prop( 'disabled', false ).text( sfT( 'delete', 'Delete' ) );
@@ -530,34 +540,40 @@
 						$( '#sendforce-connections-tbody' ).append( $newRow );
 					}
 
-					// Update sendForce.connections array.
+					// Update sendForce.connections array. Keep every field that was
+					// just saved (host, username, region, client IDs…), not only the
+					// ones shown in the table: Edit fills the form from this copy,
+					// so anything missing here came up blank and the next Save
+					// stored it blank. Secrets never go back into the page.
 					if ( sendForce.connections ) {
+						var saved = $.extend( {}, data );
+						delete saved.action;
+						delete saved.nonce;
+						delete saved.conn_id;
+						delete saved.save_key;
+						delete saved.password;
+						delete saved.api_key;
+						saved.auth = ( 'true' === data.auth );
+						$.extend( saved, {
+							id:              conn.id,
+							label:           conn.label,
+							provider:        conn.provider,
+							connection_type: conn.connection_type.toLowerCase(),
+							has_password:    conn.has_password,
+							has_api_key:     conn.has_api_key,
+							rate_limit:      parseInt( data.rate_limit, 10 ) || 0
+						});
+
 						var existsInArray = false;
 						$.each( sendForce.connections, function( i, c ) {
 							if ( c.id === conn.id ) {
-								sendForce.connections[i] = $.extend( sendForce.connections[i], {
-									id:              conn.id,
-									label:           conn.label,
-									provider:        conn.provider,
-									connection_type: conn.connection_type.toLowerCase(),
-									has_password:    conn.has_password,
-									has_api_key:     conn.has_api_key,
-									rate_limit:      parseInt( data.rate_limit, 10 ) || 0
-								});
+								sendForce.connections[i] = $.extend( sendForce.connections[i], saved );
 								existsInArray = true;
 								return false;
 							}
 						});
 						if ( ! existsInArray ) {
-							sendForce.connections.push({
-								id:              conn.id,
-								label:           conn.label,
-								provider:        conn.provider,
-								connection_type: conn.connection_type.toLowerCase(),
-								has_password:    conn.has_password,
-								has_api_key:     conn.has_api_key,
-								rate_limit:      parseInt( data.rate_limit, 10 ) || 0
-							});
+							sendForce.connections.push( saved );
 						}
 					}
 
@@ -615,6 +631,15 @@
 			} ).join( '' );
 		}
 
+		// The styled dropdowns show their own label and only update it on a
+		// real change. After setting a value from code, tell them to redraw, or
+		// an SSL connection is shown as "TLS" while the hidden value is right.
+		function sfConnRefreshDropdowns() {
+			$( '#sf-conn-enc, #sf-conn-ses-region, #sf-conn-ses-api-region, #sf-conn-mailgun-region' ).each( function() {
+				this.dispatchEvent( new CustomEvent( 'sendforce:rebuild' ) );
+			});
+		}
+
 		// ----- Helper: reset connection form to defaults -----
 		function sfConnFormReset() {
 			sfConnSaveKey = sfConnNewSaveKey();
@@ -636,7 +661,12 @@
 			$( '#sf-conn-mailgun-region' ).val( 'us' );
 			$( '#sf-conn-smtpcom-channel' ).val( '' );
 			$( '#sf-conn-socketlabs-id' ).val( '' );
+			$( '#sf-conn-outlook-tenant-id' ).val( '' );
+			$( '#sf-conn-outlook-client-id' ).val( '' );
+			$( '#sf-conn-gmail-client-id' ).val( '' );
+			$( '#sf-conn-oauth-connect, #sf-conn-oauth-disconnect' ).data( 'conn-id', '' );
 			$( '#sf-conn-rate-limit' ).val( '0' );
+			sfConnRefreshDropdowns();
 
 			// Reset labels.
 			$( '#sf-conn-username-label' ).text( sfT( 'username', 'Username' ) );
@@ -696,6 +726,7 @@
 			$( '#sf-conn-outlook-client-id' ).val( conn.outlook_client_id || '' );
 			$( '#sf-conn-gmail-client-id' ).val( conn.gmail_client_id || '' );
 			$( '#sf-conn-rate-limit' ).val( conn.rate_limit || 0 );
+			sfConnRefreshDropdowns();
 
 			if ( conn.has_password ) { $( '#sf-conn-password-help' ).show(); }
 			if ( conn.has_api_key )  { $( '#sf-conn-apikey-help' ).show(); }
@@ -1834,7 +1865,7 @@
 				'<p>' + $( '<div>' ).text( msg ).html() + '</p>' +
 				'</div>'
 			);
-			$( '.wrap' ).first().prepend( $notice );
+			$( '.sendforce-content, .wrap' ).first().prepend( $notice );
 			// Strip the params from the URL so the notice doesn't reappear on refresh.
 			if ( window.history && window.history.replaceState ) {
 				params.delete( 'sf_oauth_status' );
@@ -1863,7 +1894,7 @@
 				if ( response && response.success ) {
 					var msg = ( response.data && response.data.message ) || sfT( 'queue_processed', 'Queue processed.' );
 					var $notice = $( '<div class="notice notice-success is-dismissible"><p>' + $( '<div>' ).text( msg ).html() + '</p></div>' );
-					$( '.wrap' ).first().prepend( $notice );
+					$( '.sendforce-content, .wrap' ).first().prepend( $notice );
 					setTimeout( function() { window.location.reload(); }, 800 );
 				} else {
 					$btn.prop( 'disabled', false ).html( originalHtml );
@@ -1911,7 +1942,7 @@
 						if ( response && response.success ) {
 							var msg = ( response.data && response.data.message ) || sfT( 'cleanup_complete', 'Cleanup complete.' );
 							var $notice = $( '<div class="notice notice-success is-dismissible"><p>' + $( '<div>' ).text( msg ).html() + '</p></div>' );
-							$( '.wrap' ).first().prepend( $notice );
+							$( '.sendforce-content, .wrap' ).first().prepend( $notice );
 							setTimeout( function() { window.location.reload(); }, 800 );
 						} else {
 							$btn.prop( 'disabled', false ).html( originalHtml );

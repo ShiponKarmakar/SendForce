@@ -89,6 +89,14 @@ class SendForce_Mailer {
 	public static $last_matched_rule_label = '';
 
 	/**
+	 * The arguments of the wp_mail() call now in progress, as the caller gave
+	 * them. See restore_headers().
+	 *
+	 * @var array|null
+	 */
+	private $current_atts = null;
+
+	/**
 	 * Connection-config keys merged from a sendforce_connections row into the
 	 * working settings array.
 	 *
@@ -132,6 +140,7 @@ class SendForce_Mailer {
 
 		// Routing — runs at priority 5 (BEFORE send_via_api at 10) so that a
 		// matched rule can swap $this->settings before any send hook fires.
+		add_filter( 'pre_wp_mail', array( $this, 'remember_atts' ), 0, 2 );
 		add_filter( 'pre_wp_mail', array( $this, 'apply_routing' ), 5, 2 );
 
 		// Both send paths are registered ALWAYS so that routing can switch
@@ -199,6 +208,55 @@ class SendForce_Mailer {
 			}
 		}
 		return $base;
+	}
+
+	/**
+	 * Keep the arguments of the wp_mail() call in progress. Never short-circuits.
+	 *
+	 * @param null|bool $return Existing short-circuit value.
+	 * @param array     $atts   wp_mail attributes.
+	 * @return null|bool $return, untouched.
+	 */
+	public function remember_atts( $return, $atts ) {
+		$this->current_atts = is_array( $atts ) ? $atts : null;
+		return $return;
+	}
+
+	/**
+	 * Give back the headers an email was sent with.
+	 *
+	 * When WordPress itself sends (SMTP and PHP mail connections), the data it
+	 * hands to wp_mail_succeeded / wp_mail_failed no longer holds the caller's
+	 * headers: wp_mail() has by then taken Cc, Bcc, Reply-To, From and
+	 * Content-Type out and kept only the leftovers, as name => value. Anything
+	 * built from that — the fallback send, the Email Log, a later Resend —
+	 * lost those headers, so a fallback delivered an HTML email as plain text
+	 * with no Cc or Bcc.
+	 *
+	 * @param array      $mail_data Data from wp_mail_succeeded / wp_mail_failed.
+	 * @param array|null $original  The wp_mail() arguments captured for the call in progress.
+	 * @return string|array Headers in a form wp_mail() accepts.
+	 */
+	public static function restore_headers( $mail_data, $original ) {
+		$headers = $mail_data['headers'] ?? '';
+
+		// Same email as the one captured (a listener may have sent another in
+		// between, e.g. an alert): the captured headers are the real ones.
+		if ( is_array( $original ) && array_key_exists( 'headers', $original )
+			&& (string) ( $original['subject'] ?? '' ) === (string) ( $mail_data['subject'] ?? '' ) ) {
+			return $original['headers'];
+		}
+
+		// No capture to go by. At least turn name => value back into lines.
+		if ( is_array( $headers ) ) {
+			$lines = array();
+			foreach ( $headers as $name => $value ) {
+				$lines[] = is_string( $name ) ? $name . ': ' . $value : $value;
+			}
+			return $lines;
+		}
+
+		return $headers;
 	}
 
 	/**
@@ -388,7 +446,7 @@ class SendForce_Mailer {
 		);
 		if ( ! empty( $debug['resp_code'] ) || ! empty( $debug['resp_body'] ) ) {
 			$primary_msg .= ' [HTTP ' . ( $debug['resp_code'] ?? 0 ) . '] '
-				. mb_strimwidth( (string) ( $debug['resp_body'] ?? '' ), 0, 600, '…' );
+				. SendForce_API_Mailer::trim_text( (string) ( $debug['resp_body'] ?? '' ), 600 );
 		}
 
 		$primary_error = new WP_Error( 'sendforce_api_error', $primary_msg, $atts );
@@ -438,6 +496,9 @@ class SendForce_Mailer {
 		if ( ! empty( $atts['_sendforce_fallback_used'] ) ) {
 			return;
 		}
+
+		// A failure reported by WordPress itself carries stripped headers.
+		$atts['headers'] = self::restore_headers( $atts, $this->current_atts );
 
 		$in_progress = true;
 
@@ -579,6 +640,9 @@ class SendForce_Mailer {
 
 		try {
 			$mailer->isSMTP();
+			// PHPMailer defaults to ISO-8859-1; WordPress sends in the site's
+			// charset. Without this, accented and non-Latin text arrived garbled.
+			$mailer->CharSet    = self::resolve_content_type( $atts['headers'] ?? '' )['charset'] ?: get_bloginfo( 'charset' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, Universal.Operators.DisallowShortTernary.Found
 			$mailer->Host       = $config['host']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
 			$mailer->Port       = absint( $config['port'] ?? 587 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
 			$mailer->SMTPSecure = $config['encryption'] ?? 'tls'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
@@ -683,7 +747,7 @@ class SendForce_Mailer {
 			'provider'  => 'SMTP fallback',
 			'url'       => ( $config['host'] ?? '' ) . ':' . ( $config['port'] ?? '' ),
 			'resp_code' => $ok ? 250 : 0,
-			'resp_body' => mb_strimwidth( $debug_log, 0, 4000, '…' ),
+			'resp_body' => SendForce_API_Mailer::trim_text( $debug_log, 4000 ),
 			'timestamp' => current_time( 'mysql' ),
 		) );
 	}
@@ -724,6 +788,13 @@ class SendForce_Mailer {
 			$phpmailer->SMTPAuth = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
 			$phpmailer->Username = $this->settings['username']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
 			$phpmailer->Password = self::decrypt_password( $this->settings['password'] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+		} else {
+			// WordPress reuses one PHPMailer object for the whole request. An
+			// earlier email routed to another connection may have left its login
+			// here; a no-login server must not be handed someone else's password.
+			$phpmailer->SMTPAuth = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+			$phpmailer->Username = ''; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+			$phpmailer->Password = ''; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
 		}
 	}
 

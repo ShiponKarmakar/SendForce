@@ -104,6 +104,24 @@ class SendForce_API_Mandrill extends SendForce_API_Mailer {
 			$body
 		);
 
-		return $this->is_success( $response );
+		if ( ! $this->is_success( $response ) ) {
+			return false;
+		}
+
+		// Mandrill answers HTTP 200 even when it refuses the email, and reports
+		// the outcome per recipient. Counting that as sent hid the failure and
+		// skipped the retry and the fallback connection.
+		$results = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		if ( is_array( $results ) && $results ) {
+			$accepted = 0;
+			foreach ( $results as $result ) {
+				if ( ! is_array( $result ) || ! in_array( $result['status'] ?? '', array( 'rejected', 'invalid' ), true ) ) {
+					++$accepted;
+				}
+			}
+			return $accepted > 0;
+		}
+
+		return true;
 	}
 }

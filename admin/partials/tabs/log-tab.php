@@ -264,12 +264,12 @@ $sendforce_export_base = wp_nonce_url(
 				<?php endif; ?>
 				<?php if ( $sendforce_date_from ) : ?>
 					<span class="sendforce-active-filter-chip">
-						<?php esc_html_e( 'From:', 'sendforce-mail-relay' ); ?> <strong><?php echo esc_html( wp_date( 'M j, Y', strtotime( $sendforce_date_from ) ) ); ?></strong>
+						<?php esc_html_e( 'From:', 'sendforce-mail-relay' ); ?> <strong><?php echo esc_html( mysql2date( 'M j, Y', $sendforce_date_from ) ); ?></strong>
 					</span>
 				<?php endif; ?>
 				<?php if ( $sendforce_date_to ) : ?>
 					<span class="sendforce-active-filter-chip">
-						<?php esc_html_e( 'To:', 'sendforce-mail-relay' ); ?> <strong><?php echo esc_html( wp_date( 'M j, Y', strtotime( $sendforce_date_to ) ) ); ?></strong>
+						<?php esc_html_e( 'To:', 'sendforce-mail-relay' ); ?> <strong><?php echo esc_html( mysql2date( 'M j, Y', $sendforce_date_to ) ); ?></strong>
 					</span>
 				<?php endif; ?>
 				<span class="sendforce-text-muted sendforce-filter-result-count">
@@ -341,10 +341,9 @@ $sendforce_export_base = wp_nonce_url(
 								<td class="sendforce-td-date">
 									<?php
 									echo esc_html(
-										wp_date(
-											'M j, Y g:i a',
-											strtotime( $sendforce_item->created_at )
-										)
+										// Stored in site time already; wp_date() would add
+										// the site's UTC offset a second time.
+										mysql2date( 'M j, Y g:i a', $sendforce_item->created_at )
 									);
 									?>
 								</td>

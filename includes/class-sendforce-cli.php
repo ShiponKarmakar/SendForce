@@ -183,7 +183,7 @@ class SendForce_CLI {
 				$out[] = array(
 					'id'         => $r->id,
 					'to'         => $r->to_email,
-					'subject'    => mb_strimwidth( $r->subject, 0, 40, '…' ),
+					'subject'    => SendForce_API_Mailer::trim_text( $r->subject, 40 ),
 					'status'     => $r->status,
 					'created_at' => $r->created_at,
 				);
@@ -283,7 +283,7 @@ class SendForce_CLI {
 
 		$source = isset( $args[1] ) ? sanitize_key( $args[1] ) : '';
 		if ( '' === $source ) {
-			\WP_CLI::error( __( 'Specify a source: wp-mail-smtp or fluent-smtp. Run "wp sendforce import list" to see what is available.', 'sendforce-mail-relay' ) );
+			\WP_CLI::error( __( 'Specify a source, for example wp-mail-smtp. Run "wp sendforce import list" to see what is available.', 'sendforce-mail-relay' ) );
 		}
 
 		// preview() strips every secret, so nothing sensitive is printed.

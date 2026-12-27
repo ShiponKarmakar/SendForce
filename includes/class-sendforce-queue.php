@@ -18,6 +18,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 class SendForce_Queue {
 
 	/**
+	 * Header line added to a queued email's stored headers to remember which
+	 * plugin sent it. Internal: removed before the email is sent.
+	 */
+	const SOURCE_HEADER = 'X-SendForce-Source';
+
+	/**
 	 * Whether we are currently processing the queue (prevents recursion).
 	 *
 	 * @var bool
@@ -56,6 +62,7 @@ class SendForce_Queue {
 
 		// Process queue on cron.
 		add_action( 'sendforce_process_queue', array( $this, 'process_queue' ) );
+		add_action( 'sendforce_cleanup_logs', array( __CLASS__, 'purge_sent' ) );
 
 		// Move existing installs onto the 1-minute schedule. Hooked to `init`
 		// (not run here) so the cron_schedules filter that defines
@@ -258,7 +265,21 @@ class SendForce_Queue {
 			$headers = implode( "\n", $headers );
 		}
 
+		// Remember which plugin sent this. Smart Routing finds that out from
+		// the call stack, and by the time the queue sends there is only cron in
+		// it: "sent by WooCommerce" rules never matched a queued email, and
+		// "sent by WordPress" rules matched all of them. The marker is taken
+		// off again before the email goes out.
+		if ( class_exists( 'SendForce_Router' ) ) {
+			$headers = rtrim( (string) $headers, "\r\n" );
+			$headers = ( '' === $headers ? '' : $headers . "\n" ) . self::SOURCE_HEADER . ': ' . sanitize_key( SendForce_Router::detect_source_plugin() );
+		}
+
 		$attachments = isset( $atts['attachments'] ) ? $atts['attachments'] : array();
+		if ( is_string( $attachments ) ) {
+			// wp_mail() also takes a newline-separated string of paths.
+			$attachments = array_values( array_filter( array_map( 'trim', explode( "\n", str_replace( "\r\n", "\n", $attachments ) ) ), 'strlen' ) );
+		}
 		if ( is_array( $attachments ) ) {
 			$attachments = wp_json_encode( $attachments );
 		}
@@ -308,7 +329,19 @@ class SendForce_Queue {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table name is from $wpdb->prefix + literal; $now is parameterized.
 		$wpdb->query(
 			$wpdb->prepare(
-				"UPDATE {$wpdb->prefix}sendforce_queue SET status = 'queued' WHERE status = 'processing' AND next_retry_at < %s",
+				"UPDATE {$wpdb->prefix}sendforce_queue SET status = 'queued' WHERE status = 'processing' AND attempts < max_attempts AND next_retry_at < %s",
+				$now
+			)
+		);
+		// An attempt is counted when a row is claimed (below), so an email that
+		// takes PHP down every time — out of memory on a huge attachment, a
+		// timeout — runs out of attempts like any other failure instead of
+		// being retried every ten minutes for ever.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table name is from $wpdb->prefix + literal; values are parameterized.
+		$wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$wpdb->prefix}sendforce_queue SET status = 'failed', error = %s WHERE status = 'processing' AND attempts >= max_attempts AND next_retry_at < %s",
+				__( 'Sending stopped unexpectedly on every attempt (the server ran out of time or memory).', 'sendforce-mail-relay' ),
 				$now
 			)
 		);
@@ -378,8 +411,19 @@ class SendForce_Queue {
 				$attachments = array();
 			}
 
-			// Parse headers back into array.
-			$headers = ! empty( $email->headers ) ? explode( "\n", $email->headers ) : array();
+			// Parse headers back into array, taking our source marker out.
+			$headers = array();
+			$source  = null;
+			foreach ( ! empty( $email->headers ) ? explode( "\n", $email->headers ) : array() as $line ) {
+				if ( 0 === stripos( $line, self::SOURCE_HEADER . ':' ) ) {
+					$source = sanitize_key( substr( $line, strlen( self::SOURCE_HEADER ) + 1 ) );
+					continue;
+				}
+				$headers[] = $line;
+			}
+			if ( class_exists( 'SendForce_Router' ) ) {
+				SendForce_Router::$source_override = $source;
+			}
 
 			// Per-connection rate limit. Work out which connection this email will
 			// go through and skip it — without claiming it — if that connection
@@ -409,7 +453,7 @@ class SendForce_Queue {
 			$claimed = $wpdb->query(
 				$wpdb->prepare(
 					"UPDATE {$wpdb->prefix}sendforce_queue
-					SET status = 'processing', next_retry_at = %s
+					SET status = 'processing', attempts = attempts + 1, next_retry_at = %s
 					WHERE id = %d AND status IN ('queued', 'failed') AND attempts = %d",
 					$lease_expires,
 					$email->id,
@@ -505,7 +549,7 @@ class SendForce_Queue {
 						'status'        => $new_status,
 						'attempts'      => $attempts,
 						'next_retry_at' => $next_retry_at,
-						'error'         => mb_strimwidth( $error_msg, 0, 2000, '…' ),
+						'error'         => SendForce_API_Mailer::trim_text( $error_msg, 2000 ),
 					),
 					array( 'id' => $email->id ),
 					array( '%s', '%d', '%s', '%s' ),
@@ -514,7 +558,38 @@ class SendForce_Queue {
 			}
 		}
 
+		if ( class_exists( 'SendForce_Router' ) ) {
+			SendForce_Router::$source_override = null;
+		}
+
 		self::$processing = false;
+	}
+
+	/**
+	 * Delete delivered emails from the queue table once they are old. Each row
+	 * holds the whole email, and nothing else ever removed them, so the table
+	 * only grew. Runs with the daily log clean-up.
+	 */
+	public static function purge_sent() {
+		global $wpdb;
+
+		/**
+		 * Filter how many days a delivered email stays in the queue table.
+		 *
+		 * @param int $days Default 30. 0 keeps them for ever.
+		 */
+		$days = (int) apply_filters( 'sendforce_queue_sent_retention_days', 30 );
+		if ( $days <= 0 ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table name is from $wpdb->prefix + literal; the date is parameterized.
+		$wpdb->query(
+			$wpdb->prepare(
+				"DELETE FROM {$wpdb->prefix}sendforce_queue WHERE status = 'sent' AND created_at < %s",
+				wp_date( 'Y-m-d H:i:s', time() - ( $days * DAY_IN_SECONDS ) )
+			)
+		);
 	}
 
 	/**

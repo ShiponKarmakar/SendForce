@@ -3,8 +3,8 @@ Contributors: shiponkarmakar
 Donate link: https://profiles.wordpress.org/shiponkarmakar/
 Tags: email, email log, gmail, outlook, smtp
 Requires at least: 5.9
-Tested up to: 7.1
-Stable tag: 1.2.4
+Tested up to: 7.2
+Stable tag: 1.2.5
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -379,6 +379,17 @@ We recommend adding a note to your site's privacy policy if you log email conten
 
 For the **complete** release history with full detail on every change, see the [full changelog on GitHub](https://github.com/ShiponKarmakar/SendForce/blob/main/CHANGELOG.md) (also bundled with the plugin as CHANGELOG.md) or open the **What's New** tab inside SendForce in your WordPress admin. The section below is condensed to fit within WordPress.org's 5,000-word changelog limit.
 
+= 1.2.5 =
+* Security: Pepipost, Elastic Email and Moosend API keys were stored in the Email Log's troubleshooting data (visible to administrators only). They are now blanked out, and old log entries are cleaned automatically. If you use one of these and have shared a diagnostic snapshot, create a new key.
+* Fixed: On SMTP connections, a fallback send and the Email Log lost Cc, Bcc, Reply-To and the HTML setting, so a fallback could arrive as raw HTML and a Resend went without Cc and Bcc.
+* Fixed: An SMTP fallback garbled accented and non-Latin text.
+* Fixed: With the Email Queue on, "sent by plugin" routing rules never matched, and an email that crashed the server was retried for ever.
+* Fixed: Editing a connection again without reloading could blank its host and username. Resend in the details window opened its confirm box out of sight.
+* Fixed: Microsoft 365 connections stopped working about 90 days after connecting. Mandrill rejections were logged as sent.
+* Fixed: Log and queue times, the Dashboard chart and the daily summary were off on sites not on UTC; the daily summary was never sent on non-English sites.
+* Fixed: Import now brings a forced From address across on a new install. Plus a CSV export fix and many smaller ones; see the full changelog.
+* Changed: Email content is no longer kept in troubleshooting data when Log Email Body is off. Tested with WordPress 7.2.
+
 = 1.2.4 =
 * New: Resend emails from the Email Log, one at a time or up to 25 at once, or forward a copy to other addresses. Each goes through your normal connection and routing, and gets its own log entry marked as a resend or forward. Needs "Log Email Body" on; attachments aren't stored, so they aren't included.
 * Fixed: The email details window showed names in addresses as `&lt;shop@example.com&gt;` instead of `<shop@example.com>`.
@@ -447,6 +458,9 @@ For the **complete** release history with full detail on every change, see the [
 * The first release line: SMTP and email-API sending for 24+ providers, Microsoft 365 and Gmail API, automatic fallback connection, Email Log, Email Queue with retries, failure alerts, WP-CLI commands, developer hooks and encrypted credential storage. Every 1.0.x change is listed in the [full changelog on GitHub](https://github.com/ShiponKarmakar/SendForce/blob/main/CHANGELOG.md).
 
 == Upgrade Notice ==
+
+= 1.2.5 =
+Security and reliability update. Stops three providers' API keys being stored in the Email Log and cleans old entries. Fixes lost Cc/Bcc on SMTP fallback and Resend, and several queue and timezone bugs.
 
 = 1.2.4 =
 Adds Resend and Forward to the Email Log, so you can send a logged email again or pass a copy to someone else. Also fixes garbled addresses in the email details window.

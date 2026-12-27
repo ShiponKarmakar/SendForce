@@ -42,6 +42,7 @@ function sendforce_uninstall_site() {
 	delete_option( 'sendforce_enc_key_migrated' );
 	delete_option( 'sendforce_routing_enabled' );   // Smart Routing master switch.
 	delete_option( 'sendforce_setup_lock' );        // Per-site setup lock (normally already gone).
+	delete_option( 'sendforce_keys_scrubbed' );     // Progress of the 1.2.5 log clean-up.
 	delete_option( 'sendforce_setup_done' );        // "Setup screen has been shown" flag (1.2.0).
 
 	// Delete transients.

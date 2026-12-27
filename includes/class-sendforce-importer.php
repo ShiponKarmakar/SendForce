@@ -146,6 +146,10 @@ class SendForce_Importer {
 			}
 		}
 
+		// No connections yet means SendForce has not been set up: its sender is
+		// still the default it was installed with, not something chosen.
+		$fresh_install = empty( $known_ids );
+
 		$result  = array(
 			'imported'     => array(),
 			'already'      => array(),
@@ -209,9 +213,19 @@ class SendForce_Importer {
 
 		// Sender identity: only when SendForce has none and the source forced one
 		// (SendForce's Sender Identity always overrides every email's From).
-		if ( empty( $settings['from_email'] ) && ! empty( $plan['sender']['force'] ) && is_email( $plan['sender']['email'] ) ) {
+		//
+		// "None" includes the admin address a fresh install starts with.
+		// Activation always fills that in, so checking for empty alone meant the
+		// source's forced sender was never brought across: every email then
+		// went out From the admin address, which the imported provider may not
+		// be allowed to send as.
+		$current_from = (string) ( $settings['from_email'] ?? '' );
+		$no_from      = '' === $current_from || ( $fresh_install && get_option( 'admin_email' ) === $current_from );
+		$current_name = (string) ( $settings['from_name'] ?? '' );
+		$no_name      = '' === $current_name || ( $fresh_install && get_option( 'blogname' ) === $current_name );
+		if ( $no_from && ! empty( $plan['sender']['force'] ) && is_email( $plan['sender']['email'] ) ) {
 			$settings['from_email'] = sanitize_email( $plan['sender']['email'] );
-			if ( '' !== $plan['sender']['name'] && empty( $settings['from_name'] ) ) {
+			if ( '' !== $plan['sender']['name'] && $no_name ) {
 				$settings['from_name'] = sanitize_text_field( $plan['sender']['name'] );
 			}
 			$result['sender_set'] = true;

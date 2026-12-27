@@ -110,7 +110,15 @@ $sendforce_nav_items = array(
 	<!-- Main Content -->
 	<main class="sendforce-main">
 		<div class="sendforce-content">
-			<?php settings_errors( 'sendforce' ); ?>
+			<?php
+			// Saving Settings or Alerts comes back here with no message of its
+			// own to show: say that it worked.
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- reading the flag core adds after a save; nothing is changed.
+			if ( ! empty( $_GET['settings-updated'] ) && ! get_settings_errors( 'sendforce' ) ) {
+				add_settings_error( 'sendforce', 'settings_saved', __( 'Settings saved.', 'sendforce-mail-relay' ), 'success' );
+			}
+			settings_errors( 'sendforce' );
+			?>
 
 			<?php
 			switch ( $sendforce_current_tab ) {

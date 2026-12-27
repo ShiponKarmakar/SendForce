@@ -3,7 +3,7 @@
  * Plugin Name: SendForce Mail Relay
  * Plugin URI:  https://wordpress.org/plugins/sendforce-mail-relay/
  * Description: SMTP and email-API mailer for WordPress, with email logging, queue, retry, smart routing and failure alerts.
- * Version:     1.2.4
+ * Version:     1.2.5
  * Author:      Shipon Karmakar
  * Author URI:  https://profiles.wordpress.org/shiponkarmakar/
  * License:     GPL v2 or later
@@ -24,7 +24,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Plugin constants.
  */
-define( 'SENDFORCE_VERSION', '1.2.4' );
+define( 'SENDFORCE_VERSION', '1.2.5' );
 define( 'SENDFORCE_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SENDFORCE_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'SENDFORCE_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
@@ -301,6 +301,12 @@ function sendforce_maybe_migrate_encryption_keys() {
 			// Skip unrecoverable values — overwriting them would discard the
 			// only copy of a secret the user might still be able to salvage.
 			if ( SendForce_Mailer::$last_decrypt_failed || '' === $plain ) {
+				continue;
+			}
+			// The cipher has no integrity check, so now and then the wrong key
+			// "decrypts" to noise instead of failing. A real password, API key
+			// or token is printable text; never re-save anything else.
+			if ( ! wp_check_invalid_utf8( $plain ) || preg_match( '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $plain ) ) {
 				continue;
 			}
 			$reencrypted = SendForce_Mailer::encrypt_password( $plain );

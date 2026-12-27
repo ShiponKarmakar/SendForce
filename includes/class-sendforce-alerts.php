@@ -125,7 +125,9 @@ class SendForce_Alerts {
 		}
 
 		// Check if today is in the configured days.
-		$today         = strtolower( wp_date( 'D' ) ); // mon, tue, wed, etc.
+		// Not wp_date( 'D' ): that is translated, so on a German site it gave
+		// "mo" and the summary was never sent on any day.
+		$today         = strtolower( ( new DateTime( 'now', wp_timezone() ) )->format( 'D' ) ); // mon, tue, wed, etc.
 		$summary_days  = $settings['summary_days'] ?? array();
 
 		if ( ! in_array( $today, $summary_days, true ) ) {
@@ -135,7 +137,8 @@ class SendForce_Alerts {
 		// Build stats for last 24 hours.
 		global $wpdb;
 
-		$since = gmdate( 'Y-m-d H:i:s', strtotime( '-24 hours' ) );
+		// The log stores site time, so the window must be in site time too.
+		$since = wp_date( 'Y-m-d H:i:s', time() - DAY_IN_SECONDS );
 
 		$sent = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->prepare(

@@ -1113,11 +1113,26 @@ class SendForce_Admin {
 		$sanitized['default_connection']  = sanitize_text_field( $input['default_connection'] ?? '' );
 		$sanitized['fallback_connection'] = sanitize_text_field( $input['fallback_connection'] ?? '' );
 
+		// Only a connection that exists can be Primary or Fallback. A page left
+		// open after deleting one could otherwise save its id back, and every
+		// email would then go to a connection that is no longer there.
+		$valid_ids = array( '', 'phpmail' );
+		foreach ( (array) get_option( 'sendforce_connections', array() ) as $conn ) {
+			if ( is_array( $conn ) && ! empty( $conn['id'] ) ) {
+				$valid_ids[] = (string) $conn['id'];
+			}
+		}
+		foreach ( array( 'default_connection', 'fallback_connection' ) as $role ) {
+			if ( ! in_array( $sanitized[ $role ], $valid_ids, true ) ) {
+				$sanitized[ $role ] = '';
+			}
+		}
+
 		// Global sender overrides. Reject malformed emails so we never store
 		// a half-truncated value that wp_mail will silently fail on.
 		$from_email = sanitize_email( $input['from_email'] ?? '' );
 		if ( '' !== $from_email && ! is_email( $from_email ) ) {
-			add_settings_error( 'sendforce_settings', 'invalid_from_email', __( 'The "From Email" address is not a valid email; the previous value was kept.', 'sendforce-mail-relay' ), 'error' );
+			add_settings_error( 'sendforce', 'invalid_from_email', __( 'The "From Email" address is not a valid email; the previous value was kept.', 'sendforce-mail-relay' ), 'error' );
 			$existing = get_option( 'sendforce_settings', array() );
 			$from_email = $existing['from_email'] ?? '';
 		}
@@ -1268,11 +1283,15 @@ class SendForce_Admin {
 		$results = array();
 
 		for ( $i = $days - 1; $i >= 0; $i-- ) {
-			$date  = gmdate( 'Y-m-d', strtotime( "-{$i} days" ) );
+			// Days are the site's days: the log stores site time, so a UTC date
+			// here left today's emails out of the chart for the first hours of
+			// the day on sites ahead of UTC.
+			$day   = time() - ( $i * DAY_IN_SECONDS );
+			$date  = wp_date( 'Y-m-d', $day );
 			// Use short day name for 7 days, short date for longer ranges.
 			$label = $days <= 7
-				? gmdate( 'D', strtotime( "-{$i} days" ) )
-				: gmdate( 'M j', strtotime( "-{$i} days" ) );
+				? wp_date( 'D', $day )
+				: wp_date( 'M j', $day );
 
 			$sent = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 				$wpdb->prepare(
@@ -1325,7 +1344,9 @@ class SendForce_Admin {
 	public static function get_weekly_totals() {
 		global $wpdb;
 
-		$since = gmdate( 'Y-m-d', strtotime( '-7 days' ) );
+		// Today and the six days before it, in site time — the same seven days
+		// the chart shows.
+		$since = wp_date( 'Y-m-d', time() - ( 6 * DAY_IN_SECONDS ) );
 
 		$sent = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->prepare(
@@ -2606,6 +2627,7 @@ class SendForce_Admin {
 			'search'    => isset( $_GET['s'] ) ? sanitize_text_field( wp_unslash( $_GET['s'] ) ) : '',
 			'date_from' => isset( $_GET['date_from'] ) ? sanitize_text_field( wp_unslash( $_GET['date_from'] ) ) : '',
 			'date_to'   => isset( $_GET['date_to'] ) ? sanitize_text_field( wp_unslash( $_GET['date_to'] ) ) : '',
+			'provider'  => isset( $_GET['provider'] ) ? sanitize_key( wp_unslash( $_GET['provider'] ) ) : '',
 			'orderby'   => 'created_at',
 			'order'     => 'DESC',
 		);
@@ -2629,14 +2651,17 @@ class SendForce_Admin {
 
 		$columns = array( 'id', 'created_at', 'status', 'to_email', 'subject', 'error', 'headers', 'attachments' );
 		$out     = fopen( 'php://output', 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Streaming download to client; WP_Filesystem is not appropriate.
-		fputcsv( $out, $columns, ',', '"', '\\' );
+		// Empty escape character: with a backslash, PHP leaves a quote that
+		// follows one undoubled, which lets a crafted subject start a new cell —
+		// one the formula guard below never sees.
+		fputcsv( $out, $columns, ',', '"', '' );
 		foreach ( $items as $row ) {
 			$line = array();
 			foreach ( $columns as $col ) {
 				$value  = isset( $row->$col ) ? (string) $row->$col : '';
 				$line[] = self::csv_safe( $value );
 			}
-			fputcsv( $out, $line, ',', '"', '\\' );
+			fputcsv( $out, $line, ',', '"', '' );
 		}
 		fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Pair with fopen above.
 		exit;

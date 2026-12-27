@@ -85,6 +85,10 @@
 
 		return new Promise( function ( resolve ) {
 			function close( result ) {
+				// Take the key handler off with the dialog. Left behind after a
+				// click on Cancel, it treated the next Enter pressed anywhere
+				// on the page as "confirm" — and deleted the rule.
+				$( document ).off( 'keydown.sendforceDialog' );
 				$backdrop.removeClass( 'is-open' );
 				setTimeout( function () {
 					$backdrop.remove();
@@ -100,9 +104,9 @@
 			} );
 			$backdrop.on( 'click', '.sendforce-dialog-cancel', function () { close( false ); } );
 			$backdrop.on( 'click', '.sendforce-dialog-confirm', function () { close( true ); } );
-			$( document ).one( 'keydown.sendforceDialog', function ( e ) {
+			$( document ).off( 'keydown.sendforceDialog' ).on( 'keydown.sendforceDialog', function ( e ) {
 				if ( e.key === 'Escape' && allowCancel ) { close( false ); }
-				if ( e.key === 'Enter' ) { close( true ); }
+				if ( e.key === 'Enter' ) { e.preventDefault(); close( true ); }
 			} );
 
 			// Autofocus the confirm button + animate in on next frame.
@@ -687,10 +691,17 @@
 		   .toggleClass( 'is-on',  on )
 		   .toggleClass( 'is-off', ! on );
 
+		var $toggle = $( this );
 		$.post( window.sendForce.ajax_url, {
 			action:  'sendforce_toggle_routing',
 			nonce:   window.sendForce.nonce,
 			enabled: on ? 1 : 0
+		} ).fail( function () {
+			// Not saved: put the switch back so it shows what is really stored.
+			$toggle.prop( 'checked', ! on );
+			$st.text( ! on ? 'Active' : 'Paused' )
+			   .toggleClass( 'is-on',  ! on )
+			   .toggleClass( 'is-off', on );
 		} );
 	} );
 
@@ -724,6 +735,9 @@
 			} else {
 				$result.text( resp.data || rT( 'err_test_failed', 'Test failed.' ) );
 			}
+		} ).fail( function () {
+			$btn.prop( 'disabled', false ).text( rT( 'run_test', 'Run Test' ) );
+			$result.text( rT( 'err_test_failed', 'Test failed.' ) );
 		} );
 	} );
 

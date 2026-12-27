@@ -182,7 +182,7 @@ $sendforce_next_cron_ts  = wp_next_scheduled( 'sendforce_process_queue' );
 								if ( 'sent' !== $sendforce_item->status && '' !== (string) $sendforce_item->error ) :
 									?>
 									<span class="sendforce-help" style="display:block;margin-top:4px;color:#b32d2e;max-width:320px;" title="<?php echo esc_attr( $sendforce_item->error ); ?>">
-										<?php echo esc_html( mb_strimwidth( (string) $sendforce_item->error, 0, 90, '…' ) ); ?>
+										<?php echo esc_html( SendForce_API_Mailer::trim_text( (string) $sendforce_item->error, 90 ) ); ?>
 									</span>
 								<?php endif; ?>
 							</td>
@@ -192,14 +192,14 @@ $sendforce_next_cron_ts  = wp_next_scheduled( 'sendforce_process_queue' );
 							<td class="sendforce-td-date">
 								<?php
 								if ( $sendforce_item->next_retry_at ) {
-									echo esc_html( wp_date( 'M j, g:i a', strtotime( $sendforce_item->next_retry_at ) ) );
+									echo esc_html( mysql2date( 'M j, g:i a', $sendforce_item->next_retry_at ) );
 								} else {
 									echo '&mdash;';
 								}
 								?>
 							</td>
 							<td class="sendforce-td-date">
-								<?php echo esc_html( wp_date( 'M j, g:i a', strtotime( $sendforce_item->created_at ) ) ); ?>
+								<?php echo esc_html( mysql2date( 'M j, g:i a', $sendforce_item->created_at ) ); ?>
 							</td>
 							<td class="sendforce-td-actions">
 								<?php if ( in_array( $sendforce_item->status, array( 'failed', 'queued' ), true ) ) : ?>

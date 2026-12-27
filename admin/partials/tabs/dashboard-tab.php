@@ -234,7 +234,7 @@ $sendforce_is_configured = ! empty( $sendforce_connections );
 										</span>
 									</td>
 									<td class="sendforce-td-date">
-										<?php echo esc_html( wp_date( 'M j, g:i a', strtotime( $sendforce_email->created_at ) ) ); ?>
+										<?php echo esc_html( mysql2date( 'M j, g:i a', $sendforce_email->created_at ) ); ?>
 									</td>
 								</tr>
 							<?php endforeach; ?>

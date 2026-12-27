@@ -46,6 +46,12 @@ class SendForce_Activator {
 		self::set_default_options();
 		self::schedule_events();
 		self::create_tables();
+
+		// 1.2.5: take API keys out of old Email Log entries. A small first
+		// pass here; the daily clean-up finishes larger logs.
+		if ( class_exists( 'SendForce_Logger' ) ) {
+			SendForce_Logger::scrub_logged_keys( 1000 );
+		}
 	}
 
 	/**

@@ -50,7 +50,7 @@ class SendForce_Sysinfo {
 		foreach ( (array) ( $alerts['channels'] ?? array() ) as $key => $ch ) {
 			$alert_channels[ $key ] = array(
 				'enabled'        => ! empty( $ch['enabled'] ),
-				'has_credential' => ! empty( $ch['webhook'] ) || ! empty( $ch['token'] ),
+				'has_credential' => ! empty( $ch['webhook_url'] ) || ! empty( $ch['bot_token'] ) || ! empty( $ch['api_token'] ) || ! empty( $ch['user_key'] ),
 			);
 		}
 
