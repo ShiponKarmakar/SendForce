@@ -43,6 +43,12 @@ class SendForce_API_Pepipost extends SendForce_API_Mailer {
 			}, $parsed['bcc'] );
 		}
 
+		// Custom headers travel with the recipients in this API.
+		$custom = $this->custom_headers( $parsed );
+		if ( $custom ) {
+			$personalizations['headers'] = $custom;
+		}
+
 		// Build content[] — supports both text + html when multipart_text is on.
 		$content = array();
 		$plain_alt = $this->get_plain_text_alt( $message, $parsed );

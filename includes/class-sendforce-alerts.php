@@ -19,6 +19,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 class SendForce_Alerts {
 
 	/**
+	 * Channel settings that are credentials: never sent to the browser.
+	 */
+	const SECRET_KEYS = array( 'bot_token', 'webhook_url', 'user_key', 'api_token' );
+
+	/**
 	 * Register hooks.
 	 */
 	public function init() {
@@ -716,6 +721,35 @@ class SendForce_Alerts {
 	 * @param string $channel Channel key.
 	 * @param array  $data    Channel data to save.
 	 */
+	/**
+	 * The channel settings as the Alerts page may see them: every secret is
+	 * replaced by an empty value plus a "<key>_saved" hint (its last four
+	 * characters). The secrets used to be printed into the page source in
+	 * full, where a browser extension, a cached copy of the page or anyone
+	 * looking over a shoulder at View Source could read them.
+	 *
+	 * @param array $channels Saved channel settings.
+	 * @return array
+	 */
+	public static function mask_channels( $channels ) {
+		$out = array();
+		foreach ( (array) $channels as $key => $channel ) {
+			$channel = (array) $channel;
+			foreach ( self::SECRET_KEYS as $secret_key ) {
+				if ( ! array_key_exists( $secret_key, $channel ) ) {
+					continue;
+				}
+				$value = (string) $channel[ $secret_key ];
+				if ( '' !== $value ) {
+					$channel[ $secret_key . '_saved' ] = strlen( $value ) > 8 ? '…' . substr( $value, -4 ) : '…';
+				}
+				$channel[ $secret_key ] = '';
+			}
+			$out[ $key ] = $channel;
+		}
+		return $out;
+	}
+
 	public static function save_channel_settings( $channel, $data ) {
 		$settings = get_option( 'sendforce_alerts', array() );
 

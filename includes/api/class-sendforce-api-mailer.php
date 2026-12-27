@@ -61,6 +61,47 @@ abstract class SendForce_API_Mailer {
 	protected $from_bound_to_account = false;
 
 	/**
+	 * Images to show inside the HTML body, as wp_mail()'s $embeds argument
+	 * gives them: Content-ID => file path. Set by deliver().
+	 *
+	 * @var array
+	 */
+	protected $embeds = array();
+
+	/**
+	 * True for providers whose send() places $embeds as inline images itself
+	 * (through inline_embeds() or build_raw_mime()). For the others the base
+	 * class adds them to the ordinary attachments, so the image still arrives.
+	 *
+	 * @var bool
+	 */
+	protected $inline_images = false;
+
+	/**
+	 * Set for the second try in deliver(): leave custom headers out and send
+	 * embedded images as ordinary attachments.
+	 *
+	 * @var bool
+	 */
+	protected $plain_mode = false;
+
+	/**
+	 * Whether the current send() put custom headers or inline images in the
+	 * request — the only case where the plain second try can help.
+	 *
+	 * @var bool
+	 */
+	protected $used_extras = false;
+
+	/**
+	 * Headers an API send never passes on as custom headers: the ones the
+	 * request already carries as fields, and the ones a provider writes itself.
+	 *
+	 * @var array
+	 */
+	protected static $reserved_headers = array( 'from', 'to', 'cc', 'bcc', 'reply-to', 'subject', 'date', 'message-id', 'mime-version', 'content-type', 'content-transfer-encoding', 'content-disposition', 'return-path', 'sender', 'received', 'dkim-signature', 'authentication-results', 'delivered-to' );
+
+	/**
 	 * Constructor.
 	 *
 	 * @param array $settings Plugin settings.
@@ -89,6 +130,49 @@ abstract class SendForce_API_Mailer {
 	 * @return bool True on success, false on failure.
 	 */
 	abstract public function send( $to, $subject, $message, $headers = '', $attachments = array() );
+
+	/**
+	 * Send an email, inline images included. This is what callers use; send()
+	 * is each provider's request builder.
+	 *
+	 * Custom headers (List-Unsubscribe, X-…) and inline images are passed on
+	 * to the provider. Should the provider refuse the request (some reserve
+	 * header names, some only allow custom headers on certain plans), the
+	 * email is sent once more without them, so passing them on can never be
+	 * the reason an email is not delivered.
+	 *
+	 * @param string|array $to          Recipient(s).
+	 * @param string       $subject     Subject.
+	 * @param string       $message     Message body.
+	 * @param string|array $headers     Headers.
+	 * @param string|array $attachments Attachment paths.
+	 * @param string|array $embeds      Inline images: Content-ID => path.
+	 * @return bool
+	 */
+	public function deliver( $to, $subject, $message, $headers = '', $attachments = array(), $embeds = array() ) {
+		$this->embeds      = self::normalize_embeds( $embeds );
+		$this->plain_mode  = false;
+		$this->used_extras = false;
+
+		$sent = $this->send( $to, $subject, $message, $headers, $attachments );
+
+		$code = (int) ( $this->last_debug['resp_code'] ?? 0 );
+		if ( ! $sent && $this->used_extras && in_array( $code, array( 400, 403, 422 ), true ) ) {
+			$first            = (string) ( $this->last_debug['resp_body'] ?? '' );
+			$this->plain_mode = true;
+			$sent             = $this->send( $to, $subject, $message, $headers, $attachments );
+			if ( $sent ) {
+				$this->last_debug['resp_body'] = self::trim_text(
+					'[Sent without the custom headers and inline images: the provider refused the first request (HTTP ' . $code . '): ' . self::trim_text( $first, 300 ) . '] ' . (string) ( $this->last_debug['resp_body'] ?? '' ),
+					4000
+				);
+			}
+			$this->plain_mode = false;
+		}
+
+		$this->embeds = array();
+		return $sent;
+	}
 
 	/**
 	 * Get the provider name.
@@ -204,7 +288,7 @@ abstract class SendForce_API_Mailer {
 	 * @param string|array $headers wp_mail headers.
 	 * @return array [ email, name ] — empty strings when absent.
 	 */
-	protected static function parse_from_header( $headers ) {
+	public static function parse_from_header( $headers ) {
 		if ( empty( $headers ) ) {
 			return array( '', '' );
 		}
@@ -242,7 +326,7 @@ abstract class SendForce_API_Mailer {
 	 *
 	 * @return string
 	 */
-	protected static function core_default_from_email() {
+	public static function core_default_from_email() {
 		$host = (string) wp_parse_url( network_home_url(), PHP_URL_HOST );
 		if ( 0 === strpos( $host, 'www.' ) ) {
 			$host = substr( $host, 4 );
@@ -321,6 +405,206 @@ abstract class SendForce_API_Mailer {
 	}
 
 	/**
+	 * The From address as one "Name <email>" string, for the APIs that take it
+	 * that way. A name holding a comma, a quote or another character that
+	 * means something in an address list is quoted; unquoted, "Smith, John
+	 * <a@b.c>" reads as two addresses and the provider rejects it.
+	 *
+	 * @return string
+	 */
+	protected function from_address() {
+		$email = (string) $this->get_from_email();
+		$name  = trim( str_replace( array( "\r", "\n", "\0" ), '', (string) $this->get_from_name() ) );
+		if ( '' === $name ) {
+			return $email;
+		}
+		if ( preg_match( '/[()<>\[\]:;@\\\\,."]/', $name ) ) {
+			$name = '"' . addcslashes( $name, '"\\' ) . '"';
+		}
+		return $name . ' <' . $email . '>';
+	}
+
+	/**
+	 * Attachment paths as a list. wp_mail() also accepts them as one string
+	 * with a path per line, which the API senders used to ignore.
+	 *
+	 * @param string|array $attachments Paths.
+	 * @return array
+	 */
+	public static function normalize_attachments( $attachments ) {
+		if ( is_string( $attachments ) ) {
+			$attachments = explode( "\n", str_replace( "\r\n", "\n", $attachments ) );
+		}
+		if ( ! is_array( $attachments ) ) {
+			return array();
+		}
+		$out = array();
+		foreach ( $attachments as $path ) {
+			if ( is_string( $path ) && '' !== trim( $path ) ) {
+				$out[] = trim( $path );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * wp_mail()'s $embeds as Content-ID => path. A plain list (or the
+	 * one-path-per-line string) gets its positions as IDs, as in core.
+	 *
+	 * @param string|array $embeds Embeds.
+	 * @return array
+	 */
+	public static function normalize_embeds( $embeds ) {
+		if ( is_string( $embeds ) ) {
+			$embeds = '' === trim( $embeds ) ? array() : explode( "\n", str_replace( "\r\n", "\n", $embeds ) );
+		}
+		if ( ! is_array( $embeds ) ) {
+			return array();
+		}
+		$out = array();
+		foreach ( $embeds as $cid => $path ) {
+			if ( is_string( $path ) && '' !== trim( $path ) ) {
+				$out[ (string) $cid ] = trim( $path );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Read the inline images off disk. Each entry is shaped like a
+	 * prepare_attachments() entry plus 'cid' and 'raw'. The same filter core
+	 * applies (wp_mail_embed_args) can change the path, the ID and the name.
+	 *
+	 * @return array
+	 */
+	protected function prepare_embeds() {
+		$out = array();
+		foreach ( $this->embeds as $cid => $path ) {
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core hook (6.9+).
+			$args = apply_filters(
+				'wp_mail_embed_args',
+				array(
+					'path'        => $path,
+					'cid'         => (string) $cid,
+					'name'        => basename( $path ),
+					'encoding'    => 'base64',
+					'type'        => '',
+					'disposition' => 'inline',
+				)
+			);
+			$path = is_array( $args ) && isset( $args['path'] ) ? (string) $args['path'] : $path;
+			if ( ! is_readable( $path ) || ! is_file( $path ) ) {
+				continue;
+			}
+			$bytes = @file_get_contents( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- @ to skip unreadable files cleanly.
+			if ( false === $bytes ) {
+				continue;
+			}
+			$filename = is_array( $args ) && ! empty( $args['name'] ) ? basename( (string) $args['name'] ) : basename( $path );
+			$ftype    = wp_check_filetype( $filename );
+			$mime     = is_array( $args ) && ! empty( $args['type'] ) ? (string) $args['type'] : ( ! empty( $ftype['type'] ) ? $ftype['type'] : 'application/octet-stream' );
+			$cid_out  = is_array( $args ) && isset( $args['cid'] ) ? (string) $args['cid'] : (string) $cid;
+			$out[]    = array(
+				'cid'         => str_replace( array( "\r", "\n", "\0", '<', '>' ), '', $cid_out ),
+				'filename'    => $filename,
+				'content_b64' => base64_encode( $bytes ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- API providers require base64.
+				'raw'         => $bytes,
+				'mime'        => $mime,
+				'size'        => strlen( $bytes ),
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * The inline images for a provider that can place them in the HTML body.
+	 * Empty on the plain second try — prepare_attachments() then carries them
+	 * as ordinary attachments.
+	 *
+	 * @return array See prepare_embeds().
+	 */
+	protected function inline_embeds() {
+		if ( $this->plain_mode || ! $this->inline_images || empty( $this->embeds ) ) {
+			return array();
+		}
+		$embeds = $this->prepare_embeds();
+		if ( $embeds ) {
+			$this->used_extras = true;
+		}
+		return $embeds;
+	}
+
+	/**
+	 * Inline images that go out as ordinary attachments: all of them for a
+	 * provider with no inline support, and on the plain second try.
+	 *
+	 * @return array See prepare_embeds().
+	 */
+	private function embeds_as_attachments() {
+		if ( empty( $this->embeds ) || ( $this->inline_images && ! $this->plain_mode ) ) {
+			return array();
+		}
+		return $this->prepare_embeds();
+	}
+
+	/**
+	 * The email's custom headers for the provider request: everything in the
+	 * wp_mail() headers that is not already a field of the request (From, Cc,
+	 * Reply-To, Content-Type, …). Empty on the plain second try.
+	 *
+	 * @param array  $parsed          parse_headers() output.
+	 * @param array  $blocked_prefixes Lower-case name prefixes this provider reserves.
+	 * @param string $only_prefix     When set, keep only names starting with it (lower case).
+	 * @param int    $max             Keep at most this many (0 = no limit).
+	 * @return array Header name => value.
+	 */
+	protected function custom_headers( $parsed, $blocked_prefixes = array(), $only_prefix = '', $max = 0 ) {
+		if ( $this->plain_mode || empty( $parsed['custom'] ) ) {
+			return array();
+		}
+		$out = array();
+		foreach ( $parsed['custom'] as $name => $value ) {
+			$lower = strtolower( $name );
+			if ( '' !== $only_prefix && 0 !== strpos( $lower, $only_prefix ) ) {
+				continue;
+			}
+			foreach ( $blocked_prefixes as $prefix ) {
+				if ( 0 === strpos( $lower, $prefix ) ) {
+					continue 2;
+				}
+			}
+			$out[ $name ] = $value;
+			if ( $max > 0 && count( $out ) >= $max ) {
+				break;
+			}
+		}
+		if ( $out ) {
+			$this->used_extras = true;
+		}
+		return $out;
+	}
+
+	/**
+	 * custom_headers() as a list of pairs, for the APIs that take
+	 * [ { name, value }, … ].
+	 *
+	 * @param array  $headers   custom_headers() output.
+	 * @param string $name_key  The API's field for the header name.
+	 * @param string $value_key The API's field for the header value.
+	 * @return array
+	 */
+	protected function header_pairs( $headers, $name_key = 'name', $value_key = 'value' ) {
+		$out = array();
+		foreach ( $headers as $name => $value ) {
+			$out[] = array(
+				$name_key  => $name,
+				$value_key => $value,
+			);
+		}
+		return $out;
+	}
+
+	/**
 	 * Prepare attachment files into a normalized array each provider can map
 	 * to its own JSON schema. Reads each path off disk, base64-encodes it,
 	 * looks up its MIME type, and returns the safe-to-serialize structure.
@@ -337,12 +621,9 @@ abstract class SendForce_API_Mailer {
 	 * ]
 	 */
 	protected function prepare_attachments( $attachments ) {
-		if ( empty( $attachments ) || ! is_array( $attachments ) ) {
-			return array();
-		}
 		$out = array();
-		foreach ( $attachments as $path ) {
-			if ( ! is_string( $path ) || ! is_readable( $path ) ) {
+		foreach ( self::normalize_attachments( $attachments ) as $path ) {
+			if ( ! is_readable( $path ) ) {
 				continue;
 			}
 			$bytes = @file_get_contents( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- @ to skip unreadable files cleanly.
@@ -359,6 +640,10 @@ abstract class SendForce_API_Mailer {
 				'size'        => strlen( $bytes ),
 			);
 		}
+		foreach ( $this->embeds_as_attachments() as $embed ) {
+			unset( $embed['cid'], $embed['raw'] );
+			$out[] = $embed;
+		}
 		return $out;
 	}
 
@@ -370,12 +655,9 @@ abstract class SendForce_API_Mailer {
 	 * @return array Each entry: ['filename' => x, 'raw' => bytes, 'mime' => z].
 	 */
 	protected function prepare_attachments_raw( $attachments ) {
-		if ( empty( $attachments ) || ! is_array( $attachments ) ) {
-			return array();
-		}
 		$out = array();
-		foreach ( $attachments as $path ) {
-			if ( ! is_string( $path ) || ! is_readable( $path ) ) {
+		foreach ( self::normalize_attachments( $attachments ) as $path ) {
+			if ( ! is_readable( $path ) ) {
 				continue;
 			}
 			$bytes = @file_get_contents( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
@@ -388,6 +670,13 @@ abstract class SendForce_API_Mailer {
 				'filename' => $filename,
 				'raw'      => $bytes,
 				'mime'     => ! empty( $ftype['type'] ) ? $ftype['type'] : 'application/octet-stream',
+			);
+		}
+		foreach ( $this->embeds_as_attachments() as $embed ) {
+			$out[] = array(
+				'filename' => $embed['filename'],
+				'raw'      => $embed['raw'],
+				'mime'     => $embed['mime'],
 			);
 		}
 		return $out;
@@ -423,7 +712,7 @@ abstract class SendForce_API_Mailer {
 
 		foreach ( $files as $f ) {
 			$body .= "--{$boundary}\r\n";
-			$body .= 'Content-Disposition: form-data; name="' . $file_field_name . '"; '
+			$body .= 'Content-Disposition: form-data; name="' . ( isset( $f['field'] ) ? $f['field'] : $file_field_name ) . '"; '
 				. $this->content_disposition_filename( (string) $f['filename'] ) . "\r\n";
 			$body .= 'Content-Type: ' . $f['mime'] . "\r\n\r\n";
 			$body .= $f['raw'] . "\r\n";
@@ -706,18 +995,27 @@ abstract class SendForce_API_Mailer {
 				'content_type' => 'text/plain',
 				'attachments'  => array(),
 				'include_bcc'  => true,
+				'headers'      => array(), // Custom headers, name => value.
 			),
 			$args
 		);
+		$args['attachments'] = self::normalize_attachments( $args['attachments'] );
+		$inline              = $this->prepare_embeds();
 
 		$is_html         = 'text/html' === $args['content_type'];
 		$multipart_alt   = $is_html && ! empty( $this->settings['multipart_text'] );
 		$has_attachments = ! empty( $args['attachments'] );
 
 		// ---- Top-level headers (everything except Content-Type) ----
-		$from_name  = $this->encode_header( (string) $args['from_name'] );
+		$from_name  = trim( str_replace( array( "\r", "\n", "\0" ), '', (string) $args['from_name'] ) );
 		$from_email = $this->header_addr( (string) $args['from_email'] );
-		$from       = $from_name ? ( $from_name . ' <' . $from_email . '>' ) : $from_email;
+		if ( preg_match( '/[\x80-\xFF]/', $from_name ) ) {
+			$from_name = $this->encode_header( $from_name );
+		} elseif ( preg_match( '/[()<>\[\]:;@\\\\,."]/', $from_name ) ) {
+			// A comma or a quote in the name would split the address in two.
+			$from_name = '"' . addcslashes( $from_name, '"\\' ) . '"';
+		}
+		$from = '' !== $from_name ? ( $from_name . ' <' . $from_email . '>' ) : $from_email;
 
 		$headers  = 'From: ' . $from . "\r\n";
 		$addr_list = array( $this, 'mime_addr' );
@@ -732,11 +1030,15 @@ abstract class SendForce_API_Mailer {
 			$headers .= 'Reply-To: ' . $this->mime_addr( (string) $args['reply_to'] ) . "\r\n";
 		}
 		$headers .= 'Subject: ' . $this->encode_header( (string) $args['subject'] ) . "\r\n";
+		foreach ( (array) $args['headers'] as $hname => $hvalue ) {
+			$headers .= $hname . ': ' . $this->encode_header( (string) $hvalue ) . "\r\n";
+		}
 		$headers .= "MIME-Version: 1.0\r\n";
 
 		// ---- Body assembly ----
 		$mixed_boundary = '----=_SF_mix_' . wp_generate_password( 16, false, false );
 		$alt_boundary   = '----=_SF_alt_' . wp_generate_password( 16, false, false );
+		$rel_boundary   = '----=_SF_rel_' . wp_generate_password( 16, false, false );
 
 		// Helper: build the "message body" section (either single part or
 		// multipart/alternative if multipart_text is on).
@@ -759,6 +1061,33 @@ abstract class SendForce_API_Mailer {
 				'body'    => chunk_split( base64_encode( (string) $args['message'] ) ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- base64 transfer encoding required by MIME.
 			);
 		};
+
+		// Inline images: the body and the images it shows travel together in
+		// a multipart/related part, each image under its Content-ID.
+		if ( $inline ) {
+			$inner                 = $build_message_section();
+			$build_message_section = function () use ( $inner, $inline, $rel_boundary ) {
+				$out  = "--{$rel_boundary}\r\n";
+				$out .= $inner['headers'] . "\r\n" . $inner['body'];
+				foreach ( $inline as $image ) {
+					$name = str_replace( array( '"', '\\', "\r", "\n" ), '_', preg_replace( '/[^\x20-\x7E]/', '_', $image['filename'] ) );
+					$out .= "\r\n--{$rel_boundary}\r\n";
+					$out .= $this->mime_part(
+						$image['mime'] . '; name="' . $name . '"',
+						$image['raw'],
+						array(
+							'Content-ID'          => '<' . $image['cid'] . '>',
+							'Content-Disposition' => 'inline; filename="' . $name . '"',
+						)
+					);
+				}
+				$out .= "\r\n--{$rel_boundary}--\r\n";
+				return array(
+					'headers' => 'Content-Type: multipart/related; boundary="' . $rel_boundary . '"' . "\r\n",
+					'body'    => $out,
+				);
+			};
+		}
 
 		if ( $has_attachments ) {
 			// multipart/mixed wraps the message section + each attachment.
@@ -789,7 +1118,7 @@ abstract class SendForce_API_Mailer {
 	 * Parse headers into an associative array.
 	 *
 	 * @param string|array $headers Raw headers.
-	 * @return array ['content_type' => '', 'cc' => [], 'bcc' => [], 'reply_to' => '']
+	 * @return array ['content_type' => '', 'cc' => [], 'bcc' => [], 'reply_to' => '', 'custom' => [ name => value ]]
 	 */
 	protected function parse_headers( $headers ) {
 		$parsed = array(
@@ -797,6 +1126,7 @@ abstract class SendForce_API_Mailer {
 			'cc'           => array(),
 			'bcc'          => array(),
 			'reply_to'     => '',
+			'custom'       => array(),
 		);
 
 		// HTML or not is decided the way wp_mail() decides it: the last
@@ -833,6 +1163,20 @@ abstract class SendForce_API_Mailer {
 					break;
 				case 'reply-to':
 					$parsed['reply_to'] = $value;
+					break;
+				default:
+					// Anything else is a custom header (List-Unsubscribe, X-…),
+					// as in wp_mail(). Kept under the name as written; a name
+					// that is not a valid header token is dropped, and the
+					// value can never carry a line break into the request.
+					$field = trim( explode( ':', $header, 2 )[0] );
+					$value = trim( str_replace( array( "\r", "\n", "\0" ), '', $value ) );
+					if ( '' !== $value
+						&& preg_match( '/^[A-Za-z0-9!#$%&\'*+.^_`|~-]+$/', $field )
+						&& ! in_array( $name, self::$reserved_headers, true )
+						&& 0 !== strpos( $name, 'x-sendforce-' ) ) {
+						$parsed['custom'][ $field ] = $value;
+					}
 					break;
 			}
 		}

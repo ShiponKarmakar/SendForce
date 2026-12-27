@@ -14,6 +14,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class SendForce_API_Mailgun extends SendForce_API_Mailer {
 
+	/**
+	 * This provider places wp_mail()'s $embeds as inline images.
+	 *
+	 * @var bool
+	 */
+	protected $inline_images = true;
+
 	/** @inheritDoc */
 	public function get_name() {
 		return 'Mailgun';
@@ -32,7 +39,7 @@ class SendForce_API_Mailgun extends SendForce_API_Mailer {
 		}
 
 		$fields = array(
-			'from'    => $this->get_from_name() . ' <' . $this->get_from_email() . '>',
+			'from'    => $this->from_address(),
 			'to'      => implode( ', ', $recipients ),
 			'subject' => $subject,
 		);
@@ -64,7 +71,22 @@ class SendForce_API_Mailgun extends SendForce_API_Mailer {
 		// attachments are present we build a multipart/form-data body
 		// manually; otherwise we keep the simpler form-urlencoded path
 		// (faster, smaller request).
+		// Custom headers go in as h:Name fields.
+		foreach ( $this->custom_headers( $parsed ) as $hname => $hvalue ) {
+			$fields[ 'h:' . $hname ] = $hvalue;
+		}
+
 		$files = $this->prepare_attachments_raw( $attachments );
+		// Inline images: Mailgun matches cid:… in the HTML against the file
+		// name of an "inline" part, so the Content-ID is sent as the name.
+		foreach ( $this->inline_embeds() as $image ) {
+			$files[] = array(
+				'field'    => 'inline',
+				'filename' => $image['cid'],
+				'raw'      => $image['raw'],
+				'mime'     => $image['mime'],
+			);
+		}
 		if ( ! empty( $files ) ) {
 			$mp = $this->build_multipart_form_data( $fields, $files, 'attachment' );
 			$response = $this->make_request(

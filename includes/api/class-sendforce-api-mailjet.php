@@ -17,6 +17,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class SendForce_API_Mailjet extends SendForce_API_Mailer {
 
+	/**
+	 * This provider places wp_mail()'s $embeds as inline images.
+	 *
+	 * @var bool
+	 */
+	protected $inline_images = true;
+
 	/** @inheritDoc */
 	public function get_name() {
 		return 'Mailjet';
@@ -88,6 +95,22 @@ class SendForce_API_Mailjet extends SendForce_API_Mailer {
 				},
 				$prepared
 			);
+		}
+
+		foreach ( $this->inline_embeds() as $image ) {
+			$msg['InlinedAttachments'][] = array(
+				'ContentType'   => $image['mime'],
+				'Filename'      => $image['filename'],
+				'ContentID'     => $image['cid'],
+				'Base64Content' => $image['content_b64'],
+			);
+		}
+
+		// Custom headers. Mailjet refuses the whole email over a header name it
+		// reserves, so those are left out.
+		$custom = $this->custom_headers( $parsed, array( 'x-mj-', 'x-mailjet', 'x-mailer', 'user-agent', 'domainkey-', 'received-spf', 'x-csa-complaints', 'x-feedback-id', 'list-id' ) );
+		if ( $custom ) {
+			$msg['Headers'] = $custom;
 		}
 
 		$body = array( 'Messages' => array( $msg ) );

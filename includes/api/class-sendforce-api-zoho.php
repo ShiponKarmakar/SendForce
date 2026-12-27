@@ -17,6 +17,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class SendForce_API_Zoho extends SendForce_API_Mailer {
 
+	/**
+	 * This provider places wp_mail()'s $embeds as inline images.
+	 *
+	 * @var bool
+	 */
+	protected $inline_images = true;
+
 	/** @inheritDoc */
 	public function get_name() {
 		return 'Zoho ZeptoMail';
@@ -74,6 +81,20 @@ class SendForce_API_Zoho extends SendForce_API_Mailer {
 				},
 				$prepared
 			);
+		}
+
+		foreach ( $this->inline_embeds() as $image ) {
+			$body['inline_images'][] = array(
+				'cid'       => $image['cid'],
+				'name'      => $image['filename'],
+				'content'   => $image['content_b64'],
+				'mime_type' => $image['mime'],
+			);
+		}
+
+		$custom = $this->custom_headers( $parsed );
+		if ( $custom ) {
+			$body['mime_headers'] = $custom;
 		}
 
 		// Tolerate users pasting the full Authorization header value from

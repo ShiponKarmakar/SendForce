@@ -28,6 +28,24 @@ function sendforce_uninstall_site() {
 	$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}smtpflow_logs" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}smtpflow_queue" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 
+	// Copies of queued emails' attachments (uploads/sendforce-queue), 1.2.5+.
+	$uploads = wp_upload_dir( null, false );
+	$storage = untrailingslashit( $uploads['basedir'] ) . '/sendforce-queue';
+	if ( is_dir( $storage ) ) {
+		$items = new RecursiveIteratorIterator(
+			new RecursiveDirectoryIterator( $storage, FilesystemIterator::SKIP_DOTS ),
+			RecursiveIteratorIterator::CHILD_FIRST
+		);
+		foreach ( $items as $item ) {
+			if ( $item->isDir() && ! $item->isLink() ) {
+				@rmdir( $item->getPathname() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+			} else {
+				wp_delete_file( $item->getPathname() );
+			}
+		}
+		@rmdir( $storage ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+	}
+
 	// Delete options (new and legacy names).
 	delete_option( 'sendforce_settings' );
 	delete_option( 'sendforce_connections' );

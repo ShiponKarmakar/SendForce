@@ -24,6 +24,14 @@ class SendForce_Queue {
 	const SOURCE_HEADER = 'X-SendForce-Source';
 
 	/**
+	 * A second internal header line: a JSON object with what else has to
+	 * survive until the queue sends — the inline images, the From that a
+	 * filter chose, and the folder holding the copied files. Removed before
+	 * the email is sent.
+	 */
+	const META_HEADER = 'X-SendForce-Meta';
+
+	/**
 	 * Whether we are currently processing the queue (prevents recursion).
 	 *
 	 * @var bool
@@ -63,6 +71,7 @@ class SendForce_Queue {
 		// Process queue on cron.
 		add_action( 'sendforce_process_queue', array( $this, 'process_queue' ) );
 		add_action( 'sendforce_cleanup_logs', array( __CLASS__, 'purge_sent' ) );
+		add_action( 'sendforce_cleanup_logs', array( __CLASS__, 'sweep_files' ) );
 
 		// Move existing installs onto the 1-minute schedule. Hooked to `init`
 		// (not run here) so the cron_schedules filter that defines
@@ -275,14 +284,51 @@ class SendForce_Queue {
 			$headers = ( '' === $headers ? '' : $headers . "\n" ) . self::SOURCE_HEADER . ': ' . sanitize_key( SendForce_Router::detect_source_plugin() );
 		}
 
-		$attachments = isset( $atts['attachments'] ) ? $atts['attachments'] : array();
-		if ( is_string( $attachments ) ) {
-			// wp_mail() also takes a newline-separated string of paths.
-			$attachments = array_values( array_filter( array_map( 'trim', explode( "\n", str_replace( "\r\n", "\n", $attachments ) ) ), 'strlen' ) );
+		// wp_mail() also takes a newline-separated string of paths.
+		$attachments = SendForce_API_Mailer::normalize_attachments( isset( $atts['attachments'] ) ? $atts['attachments'] : array() );
+		$embeds      = SendForce_API_Mailer::normalize_embeds( isset( $atts['embeds'] ) ? $atts['embeds'] : array() );
+		$meta        = array();
+
+		// Keep our own copy of every file. Plugins commonly build an attachment
+		// (an invoice, an export) in a temporary file and delete it as soon as
+		// wp_mail() returns — which, with the queue on, is before the email has
+		// gone out, so it used to arrive without the file.
+		$folder      = null;
+		$kept_bytes  = 0;
+		$attachments = self::keep_files( $attachments, $folder, $kept_bytes );
+		$embeds      = self::keep_files( $embeds, $folder, $kept_bytes );
+		if ( null !== $folder ) {
+			$meta['dir'] = basename( $folder );
 		}
-		if ( is_array( $attachments ) ) {
-			$attachments = wp_json_encode( $attachments );
+		if ( $embeds ) {
+			$meta['embeds'] = $embeds;
 		}
+
+		// Freeze the From that filters choose right now. A plugin that sets it
+		// through wp_mail_from / wp_mail_from_name only around its own
+		// wp_mail() call has taken those filters off again by the time the
+		// queue sends, and the email went out under the site's default sender.
+		list( $header_email, $header_name ) = SendForce_API_Mailer::parse_from_header( isset( $atts['headers'] ) ? $atts['headers'] : '' );
+		if ( '' === $header_email ) {
+			$default_from = SendForce_API_Mailer::core_default_from_email();
+			$from         = (string) apply_filters( 'wp_mail_from', $default_from ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core hook.
+			if ( $from !== $default_from && is_email( $from ) ) {
+				$meta['from'] = $from;
+			}
+		}
+		if ( '' === $header_name ) {
+			$from_name = (string) apply_filters( 'wp_mail_from_name', 'WordPress' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core hook.
+			if ( 'WordPress' !== $from_name ) {
+				$meta['from_name'] = trim( str_replace( array( "\r", "\n", "\0" ), '', wp_strip_all_tags( $from_name ) ) );
+			}
+		}
+
+		if ( $meta ) {
+			$headers = rtrim( (string) $headers, "\r\n" );
+			$headers = ( '' === $headers ? '' : $headers . "\n" ) . self::META_HEADER . ': ' . wp_json_encode( $meta );
+		}
+
+		$attachments = wp_json_encode( $attachments );
 
 		$result = $wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->prefix . 'sendforce_queue',
@@ -302,7 +348,182 @@ class SendForce_Queue {
 			array( '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%s' )
 		);
 
-		return $result ? $wpdb->insert_id : false;
+		if ( ! $result ) {
+			// Not queued: the email is sent straight away from the original
+			// files, so the copies are not needed.
+			self::remove_folder( $meta['dir'] ?? '' );
+			return false;
+		}
+
+		return $wpdb->insert_id;
+	}
+
+	/**
+	 * Where copies of queued emails' files are kept: a folder in uploads,
+	 * closed to the web, with one randomly named sub-folder per email.
+	 *
+	 * @return string Path without a trailing slash.
+	 */
+	public static function storage_dir() {
+		$uploads = wp_upload_dir( null, false );
+		return untrailingslashit( $uploads['basedir'] ) . '/sendforce-queue';
+	}
+
+	/**
+	 * Copy files into this email's storage folder and return the paths to use
+	 * instead. A file that cannot be copied keeps its original path, so the
+	 * email is never worse off than without the copy.
+	 *
+	 * Not copied: a missing file, a file type WordPress would not let anyone
+	 * upload (a script must never land in uploads), and anything past the
+	 * size limit for one email.
+	 *
+	 * @param array       $paths      List of paths, or Content-ID => path.
+	 * @param string|null $folder     This email's folder; created on first use.
+	 * @param int         $kept_bytes Bytes copied for this email so far.
+	 * @return array Same keys as $paths.
+	 */
+	private static function keep_files( $paths, &$folder, &$kept_bytes ) {
+		/**
+		 * Filter how many bytes of attachments the queue copies per email.
+		 * Larger emails keep pointing at the original files. 0 turns copying off.
+		 *
+		 * @param int $bytes Default 25 MB.
+		 */
+		$limit = (int) apply_filters( 'sendforce_queue_attachment_max_bytes', 25 * MB_IN_BYTES );
+
+		foreach ( $paths as $key => $path ) {
+			if ( ! is_string( $path ) || ! is_file( $path ) || ! is_readable( $path ) ) {
+				continue;
+			}
+			$name = sanitize_file_name( basename( $path ) );
+			$size = filesize( $path );
+			if ( '' === $name || false === $size || $kept_bytes + $size > $limit || empty( wp_check_filetype( $name )['type'] ) ) {
+				continue;
+			}
+			if ( null === $folder ) {
+				$folder = self::make_folder();
+				if ( false === $folder ) {
+					$folder = null;
+					return $paths; // Uploads not writable: keep the originals.
+				}
+			}
+			// One sub-folder per file, so two attachments with the same name
+			// from different places both keep it.
+			$target_dir = $folder . '/' . count( glob( $folder . '/*', GLOB_ONLYDIR ) ?: array() ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found
+			if ( ! wp_mkdir_p( $target_dir ) || ! @copy( $path, $target_dir . '/' . $name ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A failed copy just keeps the original path.
+				continue;
+			}
+			$kept_bytes   += $size;
+			$paths[ $key ] = $target_dir . '/' . $name;
+		}
+		return $paths;
+	}
+
+	/**
+	 * Create a storage folder for one email.
+	 *
+	 * @return string|false Folder path, or false when uploads is not writable.
+	 */
+	private static function make_folder() {
+		$base = self::storage_dir();
+		if ( ! wp_mkdir_p( $base ) ) {
+			return false;
+		}
+		// Keep the web out: no listing, and no access where .htaccess counts.
+		// On servers that ignore it (nginx) the random folder names do the job.
+		if ( ! file_exists( $base . '/index.php' ) ) {
+			@file_put_contents( $base . '/index.php', "<?php\n// Silence is golden.\n" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		}
+		if ( ! file_exists( $base . '/.htaccess' ) ) {
+			@file_put_contents( $base . '/.htaccess', "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		}
+		$folder = $base . '/' . strtolower( wp_generate_password( 32, false, false ) );
+		return wp_mkdir_p( $folder ) ? $folder : false;
+	}
+
+	/**
+	 * Delete one email's storage folder and the copies in it.
+	 *
+	 * @param string $name Folder name, as stored in the email's meta line.
+	 */
+	public static function remove_folder( $name ) {
+		// Only ever a folder this class made: 32 letters and digits, directly
+		// inside the storage folder.
+		if ( ! is_string( $name ) || ! preg_match( '/^[a-z0-9]{32}$/', $name ) ) {
+			return;
+		}
+		$folder = self::storage_dir() . '/' . $name;
+		if ( ! is_dir( $folder ) ) {
+			return;
+		}
+		foreach ( glob( $folder . '/*', GLOB_ONLYDIR ) ?: array() as $sub ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found
+			foreach ( glob( $sub . '/{,.}*', GLOB_BRACE ) ?: array() as $file ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found
+				if ( is_file( $file ) ) {
+					wp_delete_file( $file );
+				}
+			}
+			@rmdir( $sub ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+		}
+		@rmdir( $folder ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+	}
+
+	/**
+	 * Split a queued email's stored headers into the real header lines and
+	 * the internal lines this class added.
+	 *
+	 * @param string $stored The headers column.
+	 * @return array [ string[] $headers, string|null $source, array $meta ]
+	 */
+	public static function split_stored_headers( $stored ) {
+		$headers = array();
+		$source  = null;
+		$meta    = array();
+		foreach ( '' !== (string) $stored ? explode( "\n", (string) $stored ) : array() as $line ) {
+			if ( 0 === stripos( $line, self::SOURCE_HEADER . ':' ) ) {
+				$source = sanitize_key( substr( $line, strlen( self::SOURCE_HEADER ) + 1 ) );
+				continue;
+			}
+			if ( 0 === stripos( $line, self::META_HEADER . ':' ) ) {
+				$decoded = json_decode( trim( substr( $line, strlen( self::META_HEADER ) + 1 ) ), true );
+				$meta    = is_array( $decoded ) ? $decoded : array();
+				continue;
+			}
+			$headers[] = $line;
+		}
+		return array( $headers, $source, $meta );
+	}
+
+	/**
+	 * Delete storage folders that no queued email points at any more — left
+	 * behind when rows are removed in bulk (WP-CLI "queue clear") or by hand.
+	 * Runs with the daily clean-up.
+	 */
+	public static function sweep_files() {
+		global $wpdb;
+
+		$base = self::storage_dir();
+		if ( ! is_dir( $base ) ) {
+			return;
+		}
+		$checked = 0;
+		foreach ( glob( $base . '/*', GLOB_ONLYDIR ) ?: array() as $folder ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found
+			// A folder made in the last day may belong to an email still being queued.
+			if ( ++$checked > 500 || filemtime( $folder ) > time() - DAY_IN_SECONDS ) {
+				continue;
+			}
+			$name = basename( $folder );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table name is from $wpdb->prefix + literal; the value is parameterized.
+			$in_use = $wpdb->get_var(
+				$wpdb->prepare(
+					"SELECT id FROM {$wpdb->prefix}sendforce_queue WHERE headers LIKE %s LIMIT 1",
+					'%' . $wpdb->esc_like( '"dir":"' . $name . '"' ) . '%'
+				)
+			);
+			if ( ! $in_use ) {
+				self::remove_folder( $name );
+			}
+		}
 	}
 
 	/**
@@ -411,16 +632,9 @@ class SendForce_Queue {
 				$attachments = array();
 			}
 
-			// Parse headers back into array, taking our source marker out.
-			$headers = array();
-			$source  = null;
-			foreach ( ! empty( $email->headers ) ? explode( "\n", $email->headers ) : array() as $line ) {
-				if ( 0 === stripos( $line, self::SOURCE_HEADER . ':' ) ) {
-					$source = sanitize_key( substr( $line, strlen( self::SOURCE_HEADER ) + 1 ) );
-					continue;
-				}
-				$headers[] = $line;
-			}
+			// Parse headers back into array, taking our internal lines out.
+			list( $headers, $source, $meta ) = self::split_stored_headers( $email->headers );
+			$embeds                          = isset( $meta['embeds'] ) && is_array( $meta['embeds'] ) ? $meta['embeds'] : array();
 			if ( class_exists( 'SendForce_Router' ) ) {
 				SendForce_Router::$source_override = $source;
 			}
@@ -486,16 +700,42 @@ class SendForce_Queue {
 				SendForce_Mailer::$last_send_used_fallback = false;
 			}
 
-			// Send the email.
+			// Put back the From that filters chose when the email was queued.
+			// Priority 9: SendForce's own Sender Identity (10) and any filter
+			// still attached run after it, exactly as on the original call.
+			$from_cb      = null;
+			$from_name_cb = null;
+			if ( ! empty( $meta['from'] ) && is_email( $meta['from'] ) ) {
+				$from_cb = function () use ( $meta ) {
+					return $meta['from'];
+				};
+				add_filter( 'wp_mail_from', $from_cb, 9 );
+			}
+			if ( isset( $meta['from_name'] ) && '' !== (string) $meta['from_name'] ) {
+				$from_name_cb = function () use ( $meta ) {
+					return (string) $meta['from_name'];
+				};
+				add_filter( 'wp_mail_from_name', $from_name_cb, 9 );
+			}
+
+			// Send the email. The sixth argument (inline images) exists from
+			// WordPress 6.9; earlier versions ignore it.
 			$sent = wp_mail(
 				$email->to_email,
 				$email->subject,
 				$email->message,
 				$headers,
-				$attachments
+				$attachments,
+				$embeds
 			);
 
 			remove_action( 'wp_mail_failed', $capture_cb );
+			if ( $from_cb ) {
+				remove_filter( 'wp_mail_from', $from_cb, 9 );
+			}
+			if ( $from_name_cb ) {
+				remove_filter( 'wp_mail_from_name', $from_name_cb, 9 );
+			}
 
 			// For an SMTP-primary connection, core's wp_mail() returns false even
 			// when the fallback connection actually delivered the email (it reports
@@ -530,6 +770,9 @@ class SendForce_Queue {
 					array( '%s', '%d', '%s' ),
 					array( '%d' )
 				);
+				// Delivered: the copies of its files are no longer needed. A
+				// failed email keeps them, for the retries and the Retry button.
+				self::remove_folder( $meta['dir'] ?? '' );
 			} else {
 				// Calculate next retry with exponential backoff.
 				$delay         = pow( 3, $attempts ) * 5 * MINUTE_IN_SECONDS; // 5min, 15min, 45min.
@@ -749,6 +992,11 @@ class SendForce_Queue {
 	 */
 	public static function delete_queue_item( $queue_id ) {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$stored = $wpdb->get_var( $wpdb->prepare( "SELECT headers FROM {$wpdb->prefix}sendforce_queue WHERE id = %d", absint( $queue_id ) ) );
+		if ( null !== $stored ) {
+			self::remove_folder( self::split_stored_headers( $stored )[2]['dir'] ?? '' );
+		}
 		return (bool) $wpdb->delete( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->prefix . 'sendforce_queue',
 			array( 'id' => absint( $queue_id ) ),

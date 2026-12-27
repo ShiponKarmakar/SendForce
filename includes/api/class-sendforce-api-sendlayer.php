@@ -52,15 +52,19 @@ class SendForce_API_Sendlayer extends SendForce_API_Mailer {
 			$body['PlainContent'] = $message;
 		}
 
-		// SendLayer Attachments[]: {Content (base64), Name, Type}.
+		// SendLayer Attachments[]: {Content (base64), Type, Filename, Disposition}.
+		// "Filename" is the documented field; "Name" is kept beside it because
+		// that is what this plugin has always sent.
 		$prepared = $this->prepare_attachments( $attachments );
 		if ( ! empty( $prepared ) ) {
 			$body['Attachments'] = array_map(
 				function ( $a ) {
 					return array(
-						'Content' => $a['content_b64'],
-						'Name'    => $a['filename'],
-						'Type'    => $a['mime'],
+						'Content'     => $a['content_b64'],
+						'Name'        => $a['filename'],
+						'Filename'    => $a['filename'],
+						'Type'        => $a['mime'],
+						'Disposition' => 'attachment',
 					);
 				},
 				$prepared
@@ -81,6 +85,11 @@ class SendForce_API_Sendlayer extends SendForce_API_Mailer {
 
 		if ( ! empty( $parsed['reply_to'] ) ) {
 			$body['ReplyTo'] = $this->addr_obj( $parsed['reply_to'] );
+		}
+
+		$custom = $this->custom_headers( $parsed );
+		if ( $custom ) {
+			$body['Headers'] = $custom;
 		}
 
 		$response = $this->make_request(

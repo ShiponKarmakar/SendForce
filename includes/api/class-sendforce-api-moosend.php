@@ -26,7 +26,7 @@ class SendForce_API_Moosend extends SendForce_API_Mailer {
 		$recipients = $this->normalize_to( $to );
 
 		$body = array(
-			'From'    => $this->get_from_name() . ' <' . $this->get_from_email() . '>',
+			'From'    => $this->from_address(),
 			'To'      => implode( ', ', $recipients ),
 			'Subject' => $subject,
 		);

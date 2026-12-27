@@ -17,6 +17,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class SendForce_API_Mandrill extends SendForce_API_Mailer {
 
+	/**
+	 * This provider places wp_mail()'s $embeds as inline images.
+	 *
+	 * @var bool
+	 */
+	protected $inline_images = true;
+
 	/** @inheritDoc */
 	public function get_name() {
 		return 'Mandrill';
@@ -72,6 +79,19 @@ class SendForce_API_Mandrill extends SendForce_API_Mailer {
 		if ( ! empty( $parsed['reply_to'] ) ) {
 			$msg['headers'] = array(
 				'Reply-To' => $parsed['reply_to'],
+			);
+		}
+
+		foreach ( $this->custom_headers( $parsed ) as $hname => $hvalue ) {
+			$msg['headers'][ $hname ] = $hvalue;
+		}
+
+		// Inline images: the name is the Content-ID the HTML refers to.
+		foreach ( $this->inline_embeds() as $image ) {
+			$msg['images'][] = array(
+				'type'    => $image['mime'],
+				'name'    => $image['cid'],
+				'content' => $image['content_b64'],
 			);
 		}
 

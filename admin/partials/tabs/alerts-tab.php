@@ -449,19 +449,14 @@ if ( ! function_exists( 'sendforce_get_channel_svg' ) ) {
 </div>
 
 <?php
-// Pre-populate saved channel values as JSON for the admin JS.
+// Tell the admin JS which channels are set up. Secrets are not included:
+// SendForce_Alerts::mask_channels() swaps each for a "saved, ends in …" hint.
 // Done via wp_add_inline_script so it counts as a properly enqueued asset
-// (no raw <script> tag in the page output).
-//
-// The JSON_HEX_* flags are the escaping for this output. Channel settings hold
-// user-supplied secrets that are deliberately not tag-stripped on input (see
-// SendForce_Admin::ajax_save_channel()), so the angle brackets have to be
-// neutralised here instead: without JSON_HEX_TAG a value containing
-// `<!--<script>` can confuse the HTML parser into swallowing the closing
-// </script> tag. This matches how core encodes wp_localize_script() data.
+// (no raw <script> tag in the page output). The JSON_HEX_* flags are the
+// escaping for this output, as core does for wp_localize_script() data.
 wp_add_inline_script(
 	'sendforce-admin',
-	'var sendForceChannelData = ' . wp_json_encode( $sendforce_channels, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT ) . ';',
+	'var sendForceChannelData = ' . wp_json_encode( SendForce_Alerts::mask_channels( $sendforce_channels ), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT ) . ';',
 	'before'
 );
 ?>

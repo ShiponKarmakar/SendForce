@@ -410,7 +410,7 @@ class SendForce_Mailer {
 
 		// Use the From the sending plugin chose, as core does for SMTP sends.
 		$mailer->apply_message_from( $headers );
-		$sent = $mailer->send( $to, $subject, $message, $headers, $attachments );
+		$sent = $mailer->deliver( $to, $subject, $message, $headers, $attachments, $atts['embeds'] ?? array() );
 
 		// Attach captured request/response so the logger can persist it.
 		$debug = $mailer->get_last_debug();
@@ -510,20 +510,21 @@ class SendForce_Mailer {
 		$debug = array();
 
 		if ( 'phpmail' === $provider ) {
-			// PHP mail() fallback: just call the WP default by re-running
-			// wp_mail with all SendForce hooks temporarily detached.
-			$sent = $this->fallback_via_phpmail( $atts );
+			// PHP mail() fallback, built by PHPMailer like the SMTP one so the
+			// email keeps its attachments, HTML and encoded subject.
+			list( $sent, $debug ) = $this->fallback_via_smtp( $atts, $fallback, false );
 		} elseif ( 'api' === $connection_type && 'other' !== $provider ) {
 			// API fallback: call the provider directly.
 			$mailer = SendForce_API_Mailer::get_instance( $provider, $fallback );
 			if ( $mailer ) {
 				$mailer->apply_message_from( $atts['headers'] ?? '' );
-				$sent = $mailer->send(
+				$sent = $mailer->deliver(
 					$atts['to'] ?? '',
 					$atts['subject'] ?? '',
 					$atts['message'] ?? '',
 					$atts['headers'] ?? '',
-					$atts['attachments'] ?? array()
+					$atts['attachments'] ?? array(),
+					$atts['embeds'] ?? array()
 				);
 				$debug = $mailer->get_last_debug();
 			}
@@ -584,52 +585,25 @@ class SendForce_Mailer {
 	}
 
 	/**
-	 * Send via PHP's built-in mail() as the fallback path.
+	 * Send the fallback email with PHPMailer: over SMTP with the fallback
+	 * connection's credentials, or through PHP's mail() for the "PHP Mail"
+	 * fallback.
 	 *
-	 * @param array $atts wp_mail attributes.
-	 * @return bool
-	 */
-	private function fallback_via_phpmail( $atts ) {
-		// Strip CR/LF from every input before handing it to mail() to prevent
-		// header injection (a malicious wp_mail filter could pass headers with
-		// embedded newlines, allowing extra recipients / spoofed envelope).
-		$strip_crlf = static function ( $value ) {
-			return is_string( $value ) ? str_replace( array( "\r", "\n", "\0" ), '', $value ) : $value;
-		};
-
-		$to_raw  = is_array( $atts['to'] ) ? implode( ',', $atts['to'] ) : (string) $atts['to'];
-		$to      = $strip_crlf( $to_raw );
-		$subject = $strip_crlf( (string) ( $atts['subject'] ?? '' ) );
-		$body    = (string) ( $atts['message'] ?? '' ); // body intentionally NOT stripped — newlines are valid here.
-
-		$raw_headers = $atts['headers'] ?? '';
-		if ( ! is_array( $raw_headers ) ) {
-			$raw_headers = explode( "\n", str_replace( "\r\n", "\n", (string) $raw_headers ) );
-		}
-		$safe_headers = array();
-		foreach ( $raw_headers as $h ) {
-			$h = $strip_crlf( (string) $h );
-			if ( '' !== trim( $h ) ) {
-				$safe_headers[] = $h;
-			}
-		}
-		$headers = implode( "\r\n", $safe_headers );
-
-		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_mail -- explicit PHP-mail fallback path requested by the user via the fallback connection setting.
-		return @mail( $to, $subject, $body, $headers );
-	}
-
-	/**
-	 * Send via PHPMailer using fallback SMTP credentials.
+	 * The PHP Mail fallback used to call mail() directly with the raw body:
+	 * attachments were dropped, and a subject with non-English characters went
+	 * out unencoded. Building it here gives both paths the same email.
 	 *
-	 * @param array $atts wp_mail attributes.
-	 * @param array $config Fallback connection config.
+	 * @param array $atts     wp_mail attributes.
+	 * @param array $config   Fallback connection config.
+	 * @param bool  $use_smtp False to hand the email to PHP's mail().
 	 * @return array [ bool $sent, array $debug ]
 	 */
-	private function fallback_via_smtp( $atts, $config ) {
-		if ( empty( $config['host'] ) ) {
+	private function fallback_via_smtp( $atts, $config, $use_smtp = true ) {
+		if ( $use_smtp && empty( $config['host'] ) ) {
 			return array( false, array() );
 		}
+		$label    = $use_smtp ? 'SMTP fallback' : 'PHP Mail fallback';
+		$endpoint = $use_smtp ? ( $config['host'] ?? '' ) . ':' . ( $config['port'] ?? '' ) : 'mail()';
 
 		require_once ABSPATH . WPINC . '/PHPMailer/PHPMailer.php';
 		require_once ABSPATH . WPINC . '/PHPMailer/SMTP.php';
@@ -639,36 +613,54 @@ class SendForce_Mailer {
 		$mailer    = new \PHPMailer\PHPMailer\PHPMailer( true );
 
 		try {
-			$mailer->isSMTP();
 			// PHPMailer defaults to ISO-8859-1; WordPress sends in the site's
 			// charset. Without this, accented and non-Latin text arrived garbled.
-			$mailer->CharSet    = self::resolve_content_type( $atts['headers'] ?? '' )['charset'] ?: get_bloginfo( 'charset' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, Universal.Operators.DisallowShortTernary.Found
-			$mailer->Host       = $config['host']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
-			$mailer->Port       = absint( $config['port'] ?? 587 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
-			$mailer->SMTPSecure = $config['encryption'] ?? 'tls'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
-			$mailer->Timeout    = 15; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+			$mailer->CharSet = self::resolve_content_type( $atts['headers'] ?? '' )['charset'] ?: get_bloginfo( 'charset' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, Universal.Operators.DisallowShortTernary.Found
 
-			if ( 'none' === ( $config['encryption'] ?? '' ) ) {
-				$mailer->SMTPSecure  = ''; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
-				$mailer->SMTPAutoTLS = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+			if ( ! $use_smtp ) {
+				$mailer->isMail();
+			} else {
+				$mailer->isSMTP();
+				$mailer->Host       = $config['host']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+				$mailer->Port       = absint( $config['port'] ?? 587 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+				$mailer->SMTPSecure = $config['encryption'] ?? 'tls'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+				$mailer->Timeout    = 15; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+
+				if ( 'none' === ( $config['encryption'] ?? '' ) ) {
+					$mailer->SMTPSecure  = ''; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+					$mailer->SMTPAutoTLS = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+				}
+
+				if ( ! empty( $config['auth'] ) ) {
+					$mailer->SMTPAuth = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+					$mailer->Username = $config['username']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+					$mailer->Password = self::decrypt_password( $config['password'] ?? '' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+				}
 			}
 
-			if ( ! empty( $config['auth'] ) ) {
-				$mailer->SMTPAuth = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
-				$mailer->Username = $config['username']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
-				$mailer->Password = self::decrypt_password( $config['password'] ?? '' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
-			}
-
-			if ( ! empty( $this->settings['developer_debug'] ) ) {
+			if ( $use_smtp && ! empty( $this->settings['developer_debug'] ) ) {
 				$mailer->SMTPDebug   = 2; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
 				$mailer->Debugoutput = function ( $str ) use ( &$debug_log ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
 					$debug_log .= trim( $str ) . "\n";
 				};
 			}
 
-			$from_email = ! empty( $this->settings['from_email'] ) ? $this->settings['from_email'] : get_option( 'admin_email' );
-			$from_name  = ! empty( $this->settings['from_name'] ) ? $this->settings['from_name'] : get_option( 'blogname' );
-			$mailer->setFrom( $from_email, $from_name );
+			// Sender Identity first; then the From the sending plugin put in its
+			// headers (as the primary send would have used); then the site's own.
+			list( $header_email, $header_name ) = SendForce_API_Mailer::parse_from_header( $atts['headers'] ?? '' );
+			$from_email                         = get_option( 'admin_email' );
+			$from_name                          = get_option( 'blogname' );
+			if ( ! empty( $this->settings['from_email'] ) ) {
+				$from_email = $this->settings['from_email'];
+			} elseif ( is_email( $header_email ) ) {
+				$from_email = $header_email;
+			}
+			if ( ! empty( $this->settings['from_name'] ) ) {
+				$from_name = $this->settings['from_name'];
+			} elseif ( '' !== $header_name ) {
+				$from_name = $header_name;
+			}
+			$mailer->setFrom( $from_email, wp_strip_all_tags( (string) $from_name ) );
 
 			// PHPMailer's addAddress(), addCC(), addBCC() and addReplyTo() want
 			// the address and the name apart; given "Name <email>" they reject
@@ -716,6 +708,18 @@ class SendForce_Mailer {
 				} elseif ( 0 === stripos( trim( $h ), 'reply-to:' ) ) {
 					list( $addr, $name ) = $split( substr( trim( $h ), 9 ) );
 					$mailer->addReplyTo( $addr, $name );
+				} elseif ( false !== strpos( $h, ':' ) ) {
+					// Any other header (List-Unsubscribe, X-…) goes out as it
+					// came, as wp_mail() does. From and Content-Type are set
+					// above; the rest of this list PHPMailer writes itself.
+					list( $hname, $hvalue ) = explode( ':', $h, 2 );
+					$hname                  = trim( $hname );
+					$hvalue                 = trim( str_replace( array( "\r", "\n", "\0" ), '', $hvalue ) );
+					$skip                   = array( 'from', 'to', 'subject', 'content-type', 'content-transfer-encoding', 'mime-version', 'date', 'message-id' );
+					if ( '' !== $hvalue && preg_match( '/^[A-Za-z0-9!#$%&\'*+.^_`|~-]+$/', $hname )
+						&& ! in_array( strtolower( $hname ), $skip, true ) && 0 !== stripos( $hname, 'x-sendforce-' ) ) {
+						$mailer->addCustomHeader( $hname, $hvalue );
+					}
 				}
 			}
 
@@ -732,11 +736,18 @@ class SendForce_Mailer {
 				}
 			}
 
+			// Inline images (wp_mail()'s $embeds, WordPress 6.9+).
+			foreach ( SendForce_API_Mailer::normalize_embeds( $atts['embeds'] ?? array() ) as $cid => $path ) {
+				if ( self::is_safe_attachment_path( $path ) ) {
+					$mailer->addEmbeddedImage( $path, (string) $cid, basename( $path ) );
+				}
+			}
+
 			$ok = $mailer->send();
 		} catch ( \Exception $e ) {
 			return array( false, array(
-				'provider'  => 'SMTP fallback',
-				'url'       => ( $config['host'] ?? '' ) . ':' . ( $config['port'] ?? '' ),
+				'provider'  => $label,
+				'url'       => $endpoint,
 				'resp_code' => 0,
 				'resp_body' => $e->getMessage(),
 				'timestamp' => current_time( 'mysql' ),
@@ -744,8 +755,8 @@ class SendForce_Mailer {
 		}
 
 		return array( $ok, array(
-			'provider'  => 'SMTP fallback',
-			'url'       => ( $config['host'] ?? '' ) . ':' . ( $config['port'] ?? '' ),
+			'provider'  => $label,
+			'url'       => $endpoint,
 			'resp_code' => $ok ? 250 : 0,
 			'resp_body' => SendForce_API_Mailer::trim_text( $debug_log, 4000 ),
 			'timestamp' => current_time( 'mysql' ),

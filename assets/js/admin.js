@@ -1408,22 +1408,34 @@
 			var saved = ( typeof sendForceChannelData !== 'undefined' && sendForceChannelData[ channel ] )
 				? sendForceChannelData[ channel ] : {};
 
+			// Secrets are not in the page. A saved one shows as a hint in the
+			// placeholder, and an empty field keeps it.
+			var secret = function( selector, key ) {
+				var $field = $( selector );
+				if ( undefined === $field.data( 'sfPlaceholder' ) ) {
+					$field.data( 'sfPlaceholder', $field.attr( 'placeholder' ) || '' );
+				}
+				$field.val( '' ).attr( 'placeholder', saved[ key + '_saved' ]
+					? sfT( 'secret_saved', 'Saved (%s). Leave empty to keep it.', saved[ key + '_saved' ] )
+					: $field.data( 'sfPlaceholder' ) );
+			};
+
 			if ( 'telegram' === channel ) {
-				$( '#sendforce-telegram-bot-token' ).val( saved.bot_token || '' );
+				secret( '#sendforce-telegram-bot-token', 'bot_token' );
 				$( '#sendforce-telegram-chat-id' ).val( saved.chat_id || '' );
 			} else if ( 'slack' === channel ) {
-				$( '#sendforce-slack-webhook' ).val( saved.webhook_url || '' );
+				secret( '#sendforce-slack-webhook', 'webhook_url' );
 			} else if ( 'discord' === channel ) {
-				$( '#sendforce-discord-webhook' ).val( saved.webhook_url || '' );
+				secret( '#sendforce-discord-webhook', 'webhook_url' );
 			} else if ( 'pushover' === channel ) {
-				$( '#sendforce-pushover-user-key' ).val( saved.user_key || '' );
-				$( '#sendforce-pushover-api-token' ).val( saved.api_token || '' );
+				secret( '#sendforce-pushover-user-key', 'user_key' );
+				secret( '#sendforce-pushover-api-token', 'api_token' );
 			} else if ( 'teams' === channel ) {
-				$( '#sendforce-teams-webhook' ).val( saved.webhook_url || '' );
+				secret( '#sendforce-teams-webhook', 'webhook_url' );
 			} else if ( 'google_chat' === channel ) {
-				$( '#sendforce-google-chat-webhook' ).val( saved.webhook_url || '' );
+				secret( '#sendforce-google-chat-webhook', 'webhook_url' );
 			} else if ( 'webhook' === channel ) {
-				$( '#sendforce-webhook-url' ).val( saved.webhook_url || '' );
+				secret( '#sendforce-webhook-url', 'webhook_url' );
 			}
 
 			$( '#sendforce-channel-modal-notice' ).hide().removeClass( 'success error sendforce-notice-inline' ).text( '' );
@@ -1504,22 +1516,15 @@
 				if ( response.success ) {
 					if ( typeof sendForceChannelData !== 'undefined' ) {
 						if ( ! sendForceChannelData[ channel ] ) { sendForceChannelData[ channel ] = {}; }
+						// Keep only the hint, never the secret itself.
+						$.each( [ 'bot_token', 'webhook_url', 'user_key', 'api_token' ], function( i, key ) {
+							var value = data[ key ] ? $.trim( String( data[ key ] ) ) : '';
+							if ( value ) {
+								sendForceChannelData[ channel ][ key + '_saved' ] = value.length > 8 ? '…' + value.slice( -4 ) : '…';
+							}
+						} );
 						if ( 'telegram' === channel ) {
-							sendForceChannelData[ channel ].bot_token = data.bot_token;
-							sendForceChannelData[ channel ].chat_id   = data.chat_id;
-						} else if ( 'slack' === channel ) {
-							sendForceChannelData[ channel ].webhook_url = data.webhook_url;
-						} else if ( 'discord' === channel ) {
-							sendForceChannelData[ channel ].webhook_url = data.webhook_url;
-						} else if ( 'pushover' === channel ) {
-							sendForceChannelData[ channel ].user_key  = data.user_key;
-							sendForceChannelData[ channel ].api_token = data.api_token;
-						} else if ( 'teams' === channel ) {
-							sendForceChannelData[ channel ].webhook_url = data.webhook_url;
-						} else if ( 'google_chat' === channel ) {
-							sendForceChannelData[ channel ].webhook_url = data.webhook_url;
-						} else if ( 'webhook' === channel ) {
-							sendForceChannelData[ channel ].webhook_url = data.webhook_url;
+							sendForceChannelData[ channel ].chat_id = data.chat_id;
 						}
 					}
 					$notice.addClass( 'sendforce-notice-inline success' ).text( response.data ).show();

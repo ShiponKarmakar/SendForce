@@ -15,6 +15,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class SendForce_API_Sparkpost extends SendForce_API_Mailer {
 
+	/**
+	 * This provider places wp_mail()'s $embeds as inline images.
+	 *
+	 * @var bool
+	 */
+	protected $inline_images = true;
+
 	/** @inheritDoc */
 	public function get_name() {
 		return 'SparkPost';
@@ -75,6 +82,18 @@ class SendForce_API_Sparkpost extends SendForce_API_Mailer {
 		if ( ! empty( $cc_addresses ) ) {
 			$content['headers'] = array(
 				'CC' => implode( ', ', $cc_addresses ),
+			);
+		}
+		foreach ( $this->custom_headers( $parsed ) as $hname => $hvalue ) {
+			$content['headers'][ $hname ] = $hvalue;
+		}
+
+		// Inline images: the name is the Content-ID the HTML refers to.
+		foreach ( $this->inline_embeds() as $image ) {
+			$content['inline_images'][] = array(
+				'name' => $image['cid'],
+				'type' => $image['mime'],
+				'data' => $image['content_b64'],
 			);
 		}
 

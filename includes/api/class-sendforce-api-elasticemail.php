@@ -36,7 +36,7 @@ class SendForce_API_Elasticemail extends SendForce_API_Mailer {
 		);
 
 		if ( $this->get_from_name() ) {
-			$body['Content']['From'] = $this->get_from_name() . ' <' . $this->get_from_email() . '>';
+			$body['Content']['From'] = $this->from_address();
 		}
 
 		$body_parts = array();
@@ -76,6 +76,11 @@ class SendForce_API_Elasticemail extends SendForce_API_Mailer {
 				},
 				$prepared
 			);
+		}
+
+		$custom = $this->custom_headers( $parsed );
+		if ( $custom ) {
+			$body['Content']['Headers'] = $custom;
 		}
 
 		$response = $this->make_request(

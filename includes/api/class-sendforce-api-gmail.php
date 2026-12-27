@@ -91,8 +91,9 @@ class SendForce_API_Gmail extends SendForce_API_Mailer {
 				'subject'      => $subject,
 				'message'      => $message,
 				'content_type' => $parsed['content_type'],
-				'attachments'  => is_array( $attachments ) ? $attachments : array(),
+				'attachments'  => $attachments,
 				'include_bcc'  => true,
+				'headers'      => $this->custom_headers( $parsed ),
 			)
 		);
 

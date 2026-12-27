@@ -389,11 +389,18 @@ class SendForce_Logger {
 			'provider'  => '',
 			'orderby'   => 'created_at',
 			'order'     => 'DESC',
+			'before_id' => 0,    // Only rows with a lower id (export pages by id).
+			'count'     => true, // False skips the COUNT query; 'total' is then 0.
 		);
 
 		$args   = wp_parse_args( $args, $defaults );
 		$where  = 'WHERE 1=1';
 		$values = array();
+
+		if ( ! empty( $args['before_id'] ) ) {
+			$where   .= ' AND id < %d';
+			$values[] = absint( $args['before_id'] );
+		}
 
 		if ( ! empty( $args['status'] ) ) {
 			$where   .= ' AND status = %s';
@@ -425,14 +432,16 @@ class SendForce_Logger {
 			$values[] = sanitize_text_field( $args['date_to'] ) . ' 23:59:59';
 		}
 
-		$allowed_orderby = array( 'created_at', 'status', 'to_email', 'subject' );
+		$allowed_orderby = array( 'id', 'created_at', 'status', 'to_email', 'subject' );
 		$orderby         = in_array( $args['orderby'], $allowed_orderby, true ) ? $args['orderby'] : 'created_at';
 		$order           = 'ASC' === strtoupper( $args['order'] ) ? 'ASC' : 'DESC';
 
 		$offset = ( absint( $args['page'] ) - 1 ) * absint( $args['per_page'] );
 
 		// Get total count.
-		if ( ! empty( $values ) ) {
+		if ( empty( $args['count'] ) ) {
+			$total = 0;
+		} elseif ( ! empty( $values ) ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $where is built from safe %s placeholders; values passed to prepare().
 			$total = $wpdb->get_var(
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- $where is built from safe %s placeholders above.

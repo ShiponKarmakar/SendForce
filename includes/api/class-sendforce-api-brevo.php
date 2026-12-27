@@ -77,6 +77,11 @@ class SendForce_API_Brevo extends SendForce_API_Mailer {
 			$body['replyTo'] = $this->addr_obj( $parsed['reply_to'] );
 		}
 
+		$custom = $this->custom_headers( $parsed );
+		if ( $custom ) {
+			$body['headers'] = $custom;
+		}
+
 		$response = $this->make_request(
 			'https://api.brevo.com/v3/smtp/email',
 			array(

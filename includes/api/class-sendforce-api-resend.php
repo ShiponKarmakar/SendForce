@@ -17,6 +17,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class SendForce_API_Resend extends SendForce_API_Mailer {
 
+	/**
+	 * This provider places wp_mail()'s $embeds as inline images.
+	 *
+	 * @var bool
+	 */
+	protected $inline_images = true;
+
 	/** @inheritDoc */
 	public function get_name() {
 		return 'Resend';
@@ -30,7 +37,7 @@ class SendForce_API_Resend extends SendForce_API_Mailer {
 		$content_type = 'text/html' === $parsed['content_type'] ? 'text/html' : 'text/plain';
 
 		$body = array(
-			'from'    => $this->get_from_name() . ' <' . $this->get_from_email() . '>',
+			'from'    => $this->from_address(),
 			'to'      => $recipients,
 			'subject' => $subject,
 		);
@@ -70,6 +77,19 @@ class SendForce_API_Resend extends SendForce_API_Mailer {
 				},
 				$prepared
 			);
+		}
+
+		foreach ( $this->inline_embeds() as $image ) {
+			$body['attachments'][] = array(
+				'content'    => $image['content_b64'],
+				'filename'   => $image['filename'],
+				'content_id' => $image['cid'],
+			);
+		}
+
+		$custom = $this->custom_headers( $parsed );
+		if ( $custom ) {
+			$body['headers'] = $custom;
 		}
 
 		// Resend requires a User-Agent header on all API requests.

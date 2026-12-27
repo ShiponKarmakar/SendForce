@@ -388,6 +388,10 @@ For the **complete** release history with full detail on every change, see the [
 * Fixed: Microsoft 365 connections stopped working about 90 days after connecting. Mandrill rejections were logged as sent.
 * Fixed: Log and queue times, the Dashboard chart and the daily summary were off on sites not on UTC; the daily summary was never sent on non-English sites.
 * Fixed: Import now brings a forced From address across on a new install. Plus a CSV export fix and many smaller ones; see the full changelog.
+* New: API connections now pass on custom headers such as List-Unsubscribe, and inline images (WordPress 6.9+). If a provider refuses them, the email is sent again without them.
+* Fixed: With the Email Queue on, an attachment the sending plugin deleted straight after sending was missing, and a From set through a filter was lost. The queue now keeps its own copy of attachments until the email is sent.
+* Fixed: The PHP Mail fallback dropped attachments. SMTP2GO and SocketLabs refusals were logged as sent. A From name with a comma broke sending on six providers. The log export stopped at 10,000 emails.
+* Security: Alert channel tokens and webhook URLs are no longer printed in the Alerts page source.
 * Changed: Email content is no longer kept in troubleshooting data when Log Email Body is off. Tested with WordPress 7.2.
 
 = 1.2.4 =
@@ -460,7 +464,7 @@ For the **complete** release history with full detail on every change, see the [
 == Upgrade Notice ==
 
 = 1.2.5 =
-Security and reliability update. Stops three providers' API keys being stored in the Email Log and cleans old entries. Fixes lost Cc/Bcc on SMTP fallback and Resend, and several queue and timezone bugs.
+Security and reliability update. Stops three providers' API keys being stored in the Email Log. Fixes lost Cc/Bcc on SMTP fallback, attachments lost by the Email Queue, and custom headers dropped by API connections.
 
 = 1.2.4 =
 Adds Resend and Forward to the Email Log, so you can send a logged email again or pass a copy to someone else. Also fixes garbled addresses in the email details window.

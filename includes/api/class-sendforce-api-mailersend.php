@@ -15,6 +15,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class SendForce_API_Mailersend extends SendForce_API_Mailer {
 
+	/**
+	 * This provider places wp_mail()'s $embeds as inline images.
+	 *
+	 * @var bool
+	 */
+	protected $inline_images = true;
+
 	/** @inheritDoc */
 	public function get_name() {
 		return 'MailerSend';
@@ -77,6 +84,22 @@ class SendForce_API_Mailersend extends SendForce_API_Mailer {
 				},
 				$prepared
 			);
+		}
+
+		foreach ( $this->inline_embeds() as $image ) {
+			$body['attachments'][] = array(
+				'content'     => $image['content_b64'],
+				'filename'    => $image['filename'],
+				'disposition' => 'inline',
+				'id'          => $image['cid'],
+			);
+		}
+
+		// Custom headers. MailerSend only takes them on some plans; where it
+		// refuses, deliver() sends the email again without them.
+		$custom = $this->custom_headers( $parsed );
+		if ( $custom ) {
+			$body['headers'] = $this->header_pairs( $custom );
 		}
 
 		$response = $this->make_request(

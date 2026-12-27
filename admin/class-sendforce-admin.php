@@ -993,6 +993,8 @@ class SendForce_Admin {
 					// Channel modal.
 					/* translators: %s: alert channel name (e.g. Telegram, Slack). */
 					'configure_channel'  => __( 'Configure %s', 'sendforce-mail-relay' ),
+					/* translators: %s: the last characters of a saved secret, e.g. "…a1b2" */
+					'secret_saved'       => __( 'Saved (%s). Leave empty to keep it.', 'sendforce-mail-relay' ),
 
 					// OAuth (Gmail / Microsoft 365).
 					/* translators: %s: the connected account's email address. */
@@ -2195,10 +2197,9 @@ class SendForce_Admin {
 		// any token containing < > or %. Telegram and Pushover issue tokens from
 		// a restricted character set today, so nothing is corrupted yet, but this
 		// keeps them consistent with the connection secrets in ajax_save_conn().
-		// They are echoed back to the page only as JSON, escaped there with
-		// JSON_HEX_TAG (see admin/partials/tabs/alerts-tab.php), never as raw
-		// HTML. Trim guards against the trailing newline users pick up when
-		// copy-pasting tokens.
+		// They are never echoed back to the page: it gets only a "saved, ends
+		// in …" hint (see SendForce_Alerts::mask_channels()). Trim guards against
+		// the trailing newline users pick up when copy-pasting tokens.
 		switch ( $channel ) {
 			case 'telegram':
 				$data['bot_token'] = trim( (string) wp_unslash( $_POST['bot_token'] ?? '' ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
@@ -2215,6 +2216,14 @@ class SendForce_Admin {
 				$data['user_key']  = trim( (string) wp_unslash( $_POST['user_key'] ?? '' ) );  // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 				$data['api_token'] = trim( (string) wp_unslash( $_POST['api_token'] ?? '' ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 				break;
+		}
+
+		// The page no longer holds the saved secrets (it shows only that one is
+		// saved), so an empty secret field means "keep what is stored".
+		foreach ( SendForce_Alerts::SECRET_KEYS as $secret_key ) {
+			if ( isset( $data[ $secret_key ] ) && '' === $data[ $secret_key ] ) {
+				unset( $data[ $secret_key ] );
+			}
 		}
 
 		SendForce_Alerts::save_channel_settings( $channel, $data );
@@ -2621,47 +2630,70 @@ class SendForce_Admin {
 		}
 
 		$args = array(
-			'per_page'  => 10000,
+			'per_page'  => 500,
 			'page'      => 1,
 			'status'    => isset( $_GET['status'] ) ? sanitize_text_field( wp_unslash( $_GET['status'] ) ) : '',
 			'search'    => isset( $_GET['s'] ) ? sanitize_text_field( wp_unslash( $_GET['s'] ) ) : '',
 			'date_from' => isset( $_GET['date_from'] ) ? sanitize_text_field( wp_unslash( $_GET['date_from'] ) ) : '',
 			'date_to'   => isset( $_GET['date_to'] ) ? sanitize_text_field( wp_unslash( $_GET['date_to'] ) ) : '',
 			'provider'  => isset( $_GET['provider'] ) ? sanitize_key( wp_unslash( $_GET['provider'] ) ) : '',
-			'orderby'   => 'created_at',
+			'orderby'   => 'id',
 			'order'     => 'DESC',
+			'count'     => false,
 		);
 
-		$result   = SendForce_Logger::get_logs( $args );
-		$items    = $result['items'];
 		$filename = 'sendforce-logs-' . gmdate( 'Y-m-d-His' );
+		$is_json  = 'json' === $format;
+		$columns  = array( 'id', 'created_at', 'status', 'to_email', 'subject', 'error', 'headers', 'attachments' );
 
-		nocache_headers();
-
-		if ( 'json' === $format ) {
-			header( 'Content-Type: application/json; charset=utf-8' );
-			header( 'Content-Disposition: attachment; filename="' . $filename . '.json"' );
-			echo wp_json_encode( $items, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON download body, must not be HTML-escaped.
-			exit;
+		// The export used to read up to 10,000 rows into memory in one go — with
+		// email bodies logged that ran a busy site out of memory — and stopped
+		// there without saying so. It is now read and sent 500 rows at a time,
+		// newest first, with no upper limit.
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, Squiz.PHP.DiscouragedFunctions.Discouraged -- A long export; hosts that forbid this just keep their limit.
+		}
+		while ( ob_get_level() > 0 ) {
+			ob_end_clean();
 		}
 
-		// CSV.
-		header( 'Content-Type: text/csv; charset=utf-8' );
-		header( 'Content-Disposition: attachment; filename="' . $filename . '.csv"' );
+		nocache_headers();
+		header( 'Content-Type: ' . ( $is_json ? 'application/json' : 'text/csv' ) . '; charset=utf-8' );
+		header( 'Content-Disposition: attachment; filename="' . $filename . ( $is_json ? '.json' : '.csv' ) . '"' );
 
-		$columns = array( 'id', 'created_at', 'status', 'to_email', 'subject', 'error', 'headers', 'attachments' );
-		$out     = fopen( 'php://output', 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Streaming download to client; WP_Filesystem is not appropriate.
-		// Empty escape character: with a backslash, PHP leaves a quote that
-		// follows one undoubled, which lets a crafted subject start a new cell —
-		// one the formula guard below never sees.
-		fputcsv( $out, $columns, ',', '"', '' );
-		foreach ( $items as $row ) {
-			$line = array();
-			foreach ( $columns as $col ) {
-				$value  = isset( $row->$col ) ? (string) $row->$col : '';
-				$line[] = self::csv_safe( $value );
+		$out = fopen( 'php://output', 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Streaming download to client; WP_Filesystem is not appropriate.
+		if ( $is_json ) {
+			fwrite( $out, '[' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Streaming download.
+		} else {
+			// Empty escape character: with a backslash, PHP leaves a quote that
+			// follows one undoubled, which lets a crafted subject start a new cell —
+			// one the formula guard below never sees.
+			fputcsv( $out, $columns, ',', '"', '' );
+		}
+
+		$first = true;
+		do {
+			$items = SendForce_Logger::get_logs( $args )['items'];
+			foreach ( $items as $row ) {
+				if ( $is_json ) {
+					// JSON download body, must not be HTML-escaped.
+					fwrite( $out, ( $first ? "\n" : ",\n" ) . wp_json_encode( $row, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Streaming download.
+					$first = false;
+				} else {
+					$line = array();
+					foreach ( $columns as $col ) {
+						$value  = isset( $row->$col ) ? (string) $row->$col : '';
+						$line[] = self::csv_safe( $value );
+					}
+					fputcsv( $out, $line, ',', '"', '' );
+				}
+				$args['before_id'] = (int) $row->id;
 			}
-			fputcsv( $out, $line, ',', '"', '' );
+			flush();
+		} while ( count( $items ) === $args['per_page'] );
+
+		if ( $is_json ) {
+			fwrite( $out, "\n]" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Streaming download.
 		}
 		fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Pair with fopen above.
 		exit;

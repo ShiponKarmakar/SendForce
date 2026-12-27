@@ -14,6 +14,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class SendForce_API_Postmark extends SendForce_API_Mailer {
 
+	/**
+	 * This provider places wp_mail()'s $embeds as inline images.
+	 *
+	 * @var bool
+	 */
+	protected $inline_images = true;
+
 	/** @inheritDoc */
 	public function get_name() {
 		return 'Postmark';
@@ -25,7 +32,7 @@ class SendForce_API_Postmark extends SendForce_API_Mailer {
 		$recipients = $this->normalize_to( $to );
 
 		$body = array(
-			'From'    => $this->get_from_name() . ' <' . $this->get_from_email() . '>',
+			'From'    => $this->from_address(),
 			'To'      => implode( ', ', $recipients ),
 			'Subject' => $subject,
 		);
@@ -65,6 +72,20 @@ class SendForce_API_Postmark extends SendForce_API_Mailer {
 				},
 				$prepared
 			);
+		}
+
+		foreach ( $this->inline_embeds() as $image ) {
+			$body['Attachments'][] = array(
+				'Name'        => $image['filename'],
+				'Content'     => $image['content_b64'],
+				'ContentType' => $image['mime'],
+				'ContentID'   => 'cid:' . $image['cid'],
+			);
+		}
+
+		$custom = $this->custom_headers( $parsed );
+		if ( $custom ) {
+			$body['Headers'] = $this->header_pairs( $custom, 'Name', 'Value' );
 		}
 
 		$response = $this->make_request(

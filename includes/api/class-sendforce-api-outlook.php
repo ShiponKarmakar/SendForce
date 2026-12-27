@@ -18,6 +18,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 class SendForce_API_Outlook extends SendForce_API_Mailer {
 
 	/**
+	 * This provider places wp_mail()'s $embeds as inline images.
+	 *
+	 * @var bool
+	 */
+	protected $inline_images = true;
+
+	/**
 	 * This mailbox can only send as itself, so a From chosen by the sending
 	 * plugin is not applied (see SendForce_API_Mailer::apply_message_from).
 	 *
@@ -149,7 +156,7 @@ class SendForce_API_Outlook extends SendForce_API_Mailer {
 		// Attachments. Graph takes them inline on the message as fileAttachment
 		// resources; without this they are silently dropped — the request still
 		// returns HTTP 202 and the mail arrives without them.
-		$prepared = $this->prepare_attachments( $attachments );
+		$prepared = array_merge( $this->prepare_attachments( $attachments ), $this->inline_embeds() );
 		if ( ! empty( $prepared ) ) {
 			// sendMail carries attachments in the request body, and Graph caps
 			// that request at 4 MB. Past roughly 3 MB of base64 it answers 413
@@ -179,15 +186,28 @@ class SendForce_API_Outlook extends SendForce_API_Mailer {
 
 			$email_message['attachments'] = array_map(
 				function ( $file ) {
-					return array(
+					$attachment = array(
 						'@odata.type'  => '#microsoft.graph.fileAttachment',
 						'name'         => $file['filename'],
 						'contentType'  => $file['mime'],
 						'contentBytes' => $file['content_b64'],
 					);
+					if ( isset( $file['cid'] ) ) {
+						$attachment['isInline']  = true;
+						$attachment['contentId'] = $file['cid'];
+					}
+					return $attachment;
 				},
 				$prepared
 			);
+		}
+
+		// Custom headers. Graph only takes names that start with "x-", and at
+		// most five of them; the rest (List-Unsubscribe included) it has no
+		// way to send.
+		$custom = $this->custom_headers( $parsed, array(), 'x-', 5 );
+		if ( $custom ) {
+			$email_message['internetMessageHeaders'] = $this->header_pairs( $custom );
 		}
 
 		$body = array(

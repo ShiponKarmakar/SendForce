@@ -15,6 +15,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class SendForce_API_Socketlabs extends SendForce_API_Mailer {
 
+	/**
+	 * This provider places wp_mail()'s $embeds as inline images.
+	 *
+	 * @var bool
+	 */
+	protected $inline_images = true;
+
 	/** @inheritDoc */
 	public function get_name() {
 		return 'SocketLabs';
@@ -82,6 +89,20 @@ class SendForce_API_Socketlabs extends SendForce_API_Mailer {
 			);
 		}
 
+		foreach ( $this->inline_embeds() as $image ) {
+			$msg['attachments'][] = array(
+				'name'        => $image['filename'],
+				'contentType' => $image['mime'],
+				'content'     => $image['content_b64'],
+				'contentId'   => $image['cid'],
+			);
+		}
+
+		$custom = $this->custom_headers( $parsed );
+		if ( $custom ) {
+			$msg['customHeaders'] = $this->header_pairs( $custom );
+		}
+
 		$body = array(
 			'serverId' => intval( $server_id ),
 			'apiKey'   => $this->get_api_key(),
@@ -94,6 +115,42 @@ class SendForce_API_Socketlabs extends SendForce_API_Mailer {
 			$body
 		);
 
-		return $this->is_success( $response );
+		if ( ! $this->is_success( $response ) ) {
+			return false;
+		}
+
+		// SocketLabs reports the outcome in the body: an ErrorCode for the
+		// request, one per message, and the addresses it refused. Anything but
+		// Success/Warning means nothing was sent; Warning means part of it was
+		// refused, so look at the message. Key case varies in their replies.
+		$result = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		if ( ! is_array( $result ) ) {
+			return true;
+		}
+		$result = array_change_key_case( $result, CASE_LOWER );
+		$code   = strtolower( (string) ( $result['errorcode'] ?? 'success' ) );
+		if ( ! in_array( $code, array( '', 'success', 'warning' ), true ) ) {
+			return false;
+		}
+		$messages = isset( $result['messageresults'] ) && is_array( $result['messageresults'] ) ? $result['messageresults'] : array();
+		$first    = isset( $messages[0] ) && is_array( $messages[0] ) ? array_change_key_case( $messages[0], CASE_LOWER ) : array();
+		$msg_code = strtolower( (string) ( $first['errorcode'] ?? '' ) );
+		if ( ! in_array( $msg_code, array( '', 'success', 'warning' ), true ) ) {
+			return false;
+		}
+		// Every recipient refused: nothing went out.
+		$refused = 0;
+		foreach ( isset( $first['addressresults'] ) && is_array( $first['addressresults'] ) ? $first['addressresults'] : array() as $address ) {
+			$address = is_array( $address ) ? array_change_key_case( $address, CASE_LOWER ) : array();
+			if ( empty( $address['accepted'] ) ) {
+				++$refused;
+			}
+		}
+		$total = count( $recipients ) + count( $parsed['cc'] ) + count( $parsed['bcc'] );
+		if ( $refused > 0 && $refused >= $total ) {
+			return false;
+		}
+
+		return true;
 	}
 }

@@ -86,6 +86,11 @@ class SendForce_API_SMTPcom extends SendForce_API_Mailer {
 			}
 		}
 
+		$custom = $this->custom_headers( $parsed );
+		if ( $custom ) {
+			$body['custom_headers'] = $custom;
+		}
+
 		$response = $this->make_request(
 			'https://api.smtp.com/v4/messages',
 			array(
